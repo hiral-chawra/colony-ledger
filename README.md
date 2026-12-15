@@ -1,73 +1,38 @@
-# Welcome to your Lovable project
+# Colony Ledger
 
-## Project info
+Modern residential colony and housing society management platform for transparent financial tracking, monthly maintenance accounting, online/offline payments, and community operations.
 
-**URL**: https://lovable.dev/projects/fac581f2-30c7-46e9-a3d2-5640165f50cf
+## Key Features
 
-## How can I edit this code?
+- **4 Role-Based Interfaces**:
+  - **Society Committee (`/secretary`)**: Unified admin panel for residents, onboarding approvals, announcements, polls, fundraising campaigns, events, meetings, document vault, complaints assignment, colony configuration, bulk invoicing, offline payment reconciliation, expense submission, and audit log.
+  - **Society Treasurer (`/secretary`)**: Finance panel for bulk invoice generation, Maker-Checker expense approvals/rejections, offline payment reconciliation, Auto Monthly Accounts, billing/bank settings, and audit log export.
+  - **Security Guard (`/visitors`)**: Restricted Gate Visitor Desk for visitor check-in/check-out logging (financial and admin sections blocked).
+  - **Resident (`/dashboard`)**: Flat maintenance dues, online checkout, PDF payment receipts, transparent ledger, monthly collection accounts, polls, donations, complaints, and notices.
+- **Auto Monthly Accounts & Client-Side PDFs**: Automated monthly billing vs. collection counting, flat-by-flat tallies, category expense summaries, downloadable `.pdf` receipts and statements (`jspdf`), and CSV exports.
+- **Payment Checkout Foundation**: Order → Checkout → Verification payload structure via Razorpay Demo Checkout (`UPI`, `Card`, `NetBanking`, `Wallets`).
+- **File Storage**: Supabase Storage integration (`expense-receipts` and `colony-documents` buckets) with automatic local fallback.
 
-There are several ways of editing your application.
+## Tech Stack
 
-**Use Lovable**
+- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, shadcn/ui, React Router, TanStack Query
+- **Backend / Services**: Supabase Auth & Storage, jsPDF
 
-Simply visit the [Lovable Project](https://lovable.dev/projects/fac581f2-30c7-46e9-a3d2-5640165f50cf) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
+## Local Setup
 
 ```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
+# 1. Install dependencies
+npm install
 
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
+# 2. Configure environment variables
+# Copy .env.example to .env.local and add your Supabase project URL & publishable key
 
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+# 3. Start the development server
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+## Available Scripts
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
-
-**Use GitHub Codespaces**
-
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
-
-## What technologies are used for this project?
-
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/fac581f2-30c7-46e9-a3d2-5640165f50cf) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+- `npm run dev` — Start local Vite development server
+- `npm run build` — Build production bundle in `dist/`
+- `npm run lint` — Run ESLint checks
