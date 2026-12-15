@@ -1,8 +1,6 @@
 export type UserRole =
-  | "president"
-  | "secretary"
-  | "treasurer"
   | "committee"
+  | "treasurer"
   | "guard"
   | "resident";
 
@@ -29,31 +27,17 @@ export interface RoleMeta {
 }
 
 export const ROLE_META: Record<UserRole, RoleMeta> = {
-  president: {
-    label: "Society President",
-    shortLabel: "President",
-    description: "Full society oversight, approvals, configuration, and audit access",
-    isCommittee: true,
-    defaultRoute: "/secretary",
-  },
-  secretary: {
-    label: "Society Secretary",
-    shortLabel: "Secretary",
-    description: "Resident onboarding, billing, announcements, complaints, and operations",
+  committee: {
+    label: "Society Committee",
+    shortLabel: "Committee",
+    description: "Unified committee access: residents, onboarding, billing, community, complaints, config & audit log",
     isCommittee: true,
     defaultRoute: "/secretary",
   },
   treasurer: {
     label: "Society Treasurer",
     shortLabel: "Treasurer",
-    description: "Bulk invoicing, expense approvals, offline payment reconciliation, reports",
-    isCommittee: true,
-    defaultRoute: "/secretary",
-  },
-  committee: {
-    label: "Committee Member",
-    shortLabel: "Committee",
-    description: "Community polls, events, announcements, documents, and complaint assignment",
+    description: "Financial controller: bulk invoicing, expense approvals, offline reconciliation & monthly accounts",
     isCommittee: true,
     defaultRoute: "/secretary",
   },
@@ -67,28 +51,14 @@ export const ROLE_META: Record<UserRole, RoleMeta> = {
   resident: {
     label: "Resident",
     shortLabel: "Resident",
-    description: "Pay maintenance, view ledger, raise complaints, vote in polls",
+    description: "Pay maintenance, view ledger & monthly accounts, raise complaints, vote in polls",
     isCommittee: false,
     defaultRoute: "/dashboard",
   },
 };
 
 const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
-  president: [
-    "view_finances",
-    "generate_invoices",
-    "reconcile_payments",
-    "add_expense",
-    "approve_expense",
-    "manage_residents",
-    "approve_onboarding",
-    "manage_community",
-    "manage_complaints",
-    "manage_visitors",
-    "view_audit_log",
-    "manage_colony_config",
-  ],
-  secretary: [
+  committee: [
     "view_finances",
     "generate_invoices",
     "reconcile_payments",
@@ -110,17 +80,17 @@ const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
     "view_audit_log",
     "manage_colony_config",
   ],
-  committee: [
-    "view_finances",
-    "manage_residents",
-    "manage_community",
-    "manage_complaints",
-    "manage_visitors",
-    "view_audit_log",
-  ],
   guard: ["manage_visitors"],
   resident: ["view_finances"],
 };
+
+export function normalizeRole(raw?: string | null): UserRole {
+  const r = (raw ?? "").toLowerCase();
+  if (r === "committee" || r === "president" || r === "secretary") return "committee";
+  if (r === "treasurer") return "treasurer";
+  if (r === "guard") return "guard";
+  return "resident";
+}
 
 export function hasPermission(role: UserRole, permission: Permission): boolean {
   return ROLE_PERMISSIONS[role].includes(permission);

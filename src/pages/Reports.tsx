@@ -18,7 +18,8 @@ import { Calculator, Download, FileText, TrendingDown, TrendingUp, AlertCircle, 
 import { AppHeader } from "@/components/AppHeader";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
-import { downloadCsv, openPrintableReceipt } from "@/lib/downloads";
+import { downloadCsv } from "@/lib/downloads";
+import { downloadMonthlyStatementPdf, downloadPaymentReceiptPdf } from "@/lib/pdf";
 import { useToast } from "@/hooks/use-toast";
 
 const MONTH_NAMES = [
@@ -94,21 +95,30 @@ const Reports = () => {
       : payments;
 
   const handleDownloadMonthlyStatement = () => {
-    openPrintableReceipt({
-      title: `${colonyConfig.colonyName} - Monthly Account Statement`,
-      subtitle: `${selectedMonth} • Automated Collection & Expense Tally`,
-      rows: [
-        { label: "Billing Month", value: selectedMonth },
-        { label: "Flats Billed", value: `${monthInvoices.length} flats (${paidFlatsCount} paid, ${unpaidFlatsCount} unpaid)` },
-        { label: "Total Maintenance Billed", value: `₹${billedTotal.toLocaleString()}` },
-        { label: "Maintenance Collected", value: `₹${collectedMaintenance.toLocaleString()} (${collectionPct}%)` },
-        { label: "Pending / Overdue Dues", value: `₹${pendingMaintenance.toLocaleString()}` },
-        { label: "Total Counted Income", value: `₹${totalCountedIncome.toLocaleString()}` },
-        { label: "Total Approved Expenses", value: `₹${monthLedgerExpense.toLocaleString()}` },
-        { label: "Monthly Net Surplus / Deficit", value: `₹${netMonthlyBalance.toLocaleString()}` },
-      ],
-      footer: `Automated Monthly Accounts • ${colonyConfig.colonyName}`,
+    downloadMonthlyStatementPdf({
+      colonyName: colonyConfig.colonyName,
+      monthLabel: selectedMonth,
+      billedTotal,
+      collectedTotal: collectedMaintenance,
+      pendingTotal: pendingMaintenance,
+      collectionPct,
+      countedIncome: totalCountedIncome,
+      approvedExpense: monthLedgerExpense,
+      netBalance: netMonthlyBalance,
+      invoices: monthInvoices.map((inv) => ({
+        flatNo: inv.flatNo,
+        residentName: inv.residentName,
+        amount: inv.amount,
+        status: inv.status,
+        paidDate: inv.paidDate,
+        method: inv.paymentMethod,
+      })),
+      expenseCategories: Object.entries(expenseByCategory).map(([category, amount]) => ({
+        category,
+        amount,
+      })),
     });
+    toast({ title: "PDF Statement Downloaded", description: `Saved monthly statement for ${selectedMonth}.` });
   };
 
   const handleExportMonthlyCsv = () => {
@@ -190,7 +200,7 @@ const Reports = () => {
                   </Button>
                   <Button size="sm" onClick={handleDownloadMonthlyStatement}>
                     <FileText className="w-4 h-4 mr-1" />
-                    Print Statement (PDF)
+                    Download PDF Statement
                   </Button>
                 </div>
               </CardHeader>
@@ -361,22 +371,7 @@ const Reports = () => {
                     <Button
                       className="w-full"
                       variant="outline"
-                      onClick={() =>
-                        openPrintableReceipt({
-                          title: `${colonyConfig.colonyName} - Payment Receipt`,
-                          subtitle: `${payment.month} • Flat ${payment.flatNo}`,
-                          rows: [
-                            { label: "Flat Number", value: payment.flatNo },
-                            { label: "Billing Month", value: payment.month },
-                            { label: "Paid On", value: payment.date },
-                            { label: "Method", value: payment.method },
-                            { label: "Reference", value: payment.referenceNo },
-                            ...(payment.razorpayOrderId ? [{ label: "Razorpay Order ID", value: payment.razorpayOrderId }] : []),
-                            ...(payment.razorpayPaymentId ? [{ label: "Razorpay Payment ID", value: payment.razorpayPaymentId }] : []),
-                            { label: "Amount Paid", value: `₹${payment.amount.toLocaleString()}` },
-                          ],
-                        })
-                      }
+                      onClick={() => downloadPaymentReceiptPdf(colonyConfig.colonyName, payment)}
                     >
                       <Download className="w-4 h-4 mr-2" />
                       Download PDF Receipt

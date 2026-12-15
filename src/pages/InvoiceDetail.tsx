@@ -7,7 +7,7 @@ import { Separator } from "@/components/ui/separator";
 import { AppHeader } from "@/components/AppHeader";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
-import { openPrintableReceipt } from "@/lib/downloads";
+import { downloadInvoiceReceiptPdf } from "@/lib/pdf";
 
 const InvoiceDetail = () => {
   const navigate = useNavigate();
@@ -33,21 +33,7 @@ const InvoiceDetail = () => {
   const isPaid = invoice.status === "paid";
 
   const handleDownloadReceipt = () => {
-    openPrintableReceipt({
-      title: `${colonyConfig.colonyName} - Maintenance Receipt`,
-      subtitle: `Invoice #${invoice.id} • ${invoice.month}`,
-      rows: [
-        { label: "Resident", value: invoice.residentName },
-        { label: "Flat Number", value: invoice.flatNo },
-        { label: "Status", value: invoice.status.toUpperCase() },
-        ...(invoice.paidDate ? [{ label: "Paid On", value: invoice.paidDate }] : []),
-        ...(invoice.paymentMethod ? [{ label: "Payment Method", value: invoice.paymentMethod }] : []),
-        ...(invoice.referenceNo ? [{ label: "Reference No", value: invoice.referenceNo }] : []),
-        ...invoice.breakdown.map((b) => ({ label: b.item, value: `₹${b.amount.toLocaleString()}` })),
-        { label: "Total Amount", value: `₹${invoice.amount.toLocaleString()}` },
-      ],
-      footer: `Official receipt issued by ${colonyConfig.colonyName}`,
-    });
+    downloadInvoiceReceiptPdf(colonyConfig.colonyName, invoice);
   };
 
   return (

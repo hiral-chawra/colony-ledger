@@ -52,6 +52,7 @@ import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony, ColonyConfig } from "@/context/ColonyContext";
 import { ROLE_META, isCommitteeRole } from "@/lib/permissions";
 import { downloadCsv } from "@/lib/downloads";
+import { downloadStoredFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
 
 const SecretaryDashboard = () => {
@@ -105,7 +106,7 @@ const SecretaryDashboard = () => {
             <CardHeader className="text-center">
               <CardTitle>Committee Access Required</CardTitle>
               <CardDescription>
-                Switch your role in the top bar to President, Secretary, Treasurer, or Committee Member to access society administration tools.
+                Switch your role in the top bar to Society Committee or Society Treasurer to access society administration tools.
               </CardDescription>
             </CardHeader>
             <CardContent className="flex justify-center">
@@ -207,10 +208,8 @@ const SecretaryDashboard = () => {
   };
 
   const panelTitles: Record<string, string> = {
-    president: "President Admin Panel",
-    secretary: "Secretary Admin Panel",
+    committee: "Society Committee Admin Panel",
     treasurer: "Treasurer Finance Panel",
-    committee: "Committee Member Portal",
   };
 
   const showBillingTab = can("generate_invoices") || can("reconcile_payments") || can("approve_expense");
@@ -375,7 +374,7 @@ const SecretaryDashboard = () => {
                   </div>
                 ) : (
                   <p className="text-sm text-muted-foreground">
-                    Only President, Secretary, or Treasurer can generate monthly invoices.
+                    Only Society Committee or Society Treasurer can generate monthly invoices.
                   </p>
                 )}
               </CardContent>
@@ -441,7 +440,7 @@ const SecretaryDashboard = () => {
                 <div>
                   <CardTitle>Expense Approval Queue (Maker-Checker)</CardTitle>
                   <CardDescription>
-                    Submitted expenses require President or Treasurer approval before posting to the Ledger
+                    Submitted expenses require Society Treasurer approval before posting to the Ledger
                   </CardDescription>
                 </div>
                 {can("add_expense") && (
@@ -473,10 +472,29 @@ const SecretaryDashboard = () => {
                         </Badge>
                       </div>
                       <p className="text-sm text-muted-foreground mt-1">{exp.description}</p>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        Submitted by {exp.submittedBy} • {exp.date}
-                        {exp.receiptName ? ` • Receipt: ${exp.receiptName}` : ""}
-                        {exp.approvedBy ? ` • Reviewed by ${exp.approvedBy}` : ""}
+                      <p className="text-xs text-muted-foreground mt-1 flex flex-wrap items-center gap-2">
+                        <span>
+                          Submitted by {exp.submittedBy} • {exp.date}
+                          {exp.approvedBy ? ` • Reviewed by ${exp.approvedBy}` : ""}
+                        </span>
+                        {exp.receiptName && (
+                          <button
+                            type="button"
+                            className="text-primary underline inline-flex items-center gap-1"
+                            onClick={() =>
+                              downloadStoredFile({
+                                fileName: exp.receiptName!,
+                                storageProvider: exp.receiptStorageProvider,
+                                bucket: "expense-receipts",
+                                storagePath: exp.receiptStoragePath,
+                                fileUrl: exp.receiptUrl,
+                              })
+                            }
+                          >
+                            <Download className="w-3 h-3" />
+                            Receipt: {exp.receiptName}
+                          </button>
+                        )}
                       </p>
                     </div>
                     <div className="flex items-center gap-3">
@@ -507,7 +525,7 @@ const SecretaryDashboard = () => {
                             </Button>
                           </div>
                         ) : (
-                          <Badge variant="outline" className="text-xs">President/Treasurer approval needed</Badge>
+                          <Badge variant="outline" className="text-xs">Treasurer approval needed</Badge>
                         )
                       )}
                     </div>
@@ -577,7 +595,7 @@ const SecretaryDashboard = () => {
                             </Button>
                           </div>
                         ) : (
-                          <Badge variant="outline">President/Secretary approval only</Badge>
+                          <Badge variant="outline">Society Committee approval only</Badge>
                         )}
                       </div>
                     ))}

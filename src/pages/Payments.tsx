@@ -6,7 +6,7 @@ import { Download, Shield } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
-import { openPrintableReceipt } from "@/lib/downloads";
+import { downloadPaymentReceiptPdf } from "@/lib/pdf";
 
 const Payments = () => {
   const navigate = useNavigate();
@@ -73,23 +73,10 @@ const Payments = () => {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        openPrintableReceipt({
-                          title: `${colonyConfig.colonyName} - Payment Receipt`,
-                          subtitle: `${payment.month} • Flat ${payment.flatNo}`,
-                          rows: [
-                            { label: "Flat Number", value: payment.flatNo },
-                            { label: "Billing Month", value: payment.month },
-                            { label: "Payment Date", value: payment.date },
-                            { label: "Payment Method", value: payment.method },
-                            { label: "Reference Number", value: payment.referenceNo },
-                            { label: "Amount Paid", value: `₹${payment.amount.toLocaleString()}` },
-                          ],
-                        })
-                      }
+                      onClick={() => downloadPaymentReceiptPdf(colonyConfig.colonyName, payment)}
                     >
                       <Download className="w-4 h-4 mr-2" />
-                      Receipt
+                      Receipt (PDF)
                     </Button>
                   </div>
                 </div>

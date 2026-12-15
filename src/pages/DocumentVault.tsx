@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,6 +19,7 @@ import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
 import { useColony, VaultDocument } from "@/context/ColonyContext";
 import { downloadFile } from "@/lib/downloads";
+import { downloadStoredFile, resolveDownloadUrl, uploadColonyFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
 
 const DocumentVault = () => {
@@ -25,13 +27,16 @@ const DocumentVault = () => {
   const [showFolderDialog, setShowFolderDialog] = useState(false);
   const [showUploadDialog, setShowUploadDialog] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<VaultDocument | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [search, setSearch] = useState("");
 
   const [newFolderName, setNewFolderName] = useState("");
-  const [uploadFolderId, setUploadFolderId] = useState<string>("1");
+  const [uploadFolderId, setUploadFolderId] = useState<string>("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [docName, setDocName] = useState("");
   const [docSize, setDocSize] = useState("1.2 MB");
   const [docSummary, setDocSummary] = useState("");
+  const [uploading, setUploading] = useState(false);
 
   const { toast } = useToast();
   const { isPremium, can, documentFolders, addDocumentFolder, addDocumentToFolder } = useColony();
@@ -45,24 +50,88 @@ const DocumentVault = () => {
     setShowFolderDialog(false);
   };
 
-  const handleUploadDoc = (e: React.FormEvent) => {
-    e.preventDefault();
-    addDocumentToFolder(Number(uploadFolderId), {
-      name: docName.trim(),
-      size: docSize,
-      summary: docSummary.trim() || "Uploaded colony document",
-    });
-    toast({ title: "Document Uploaded", description: `Added ${docName} to Document Vault.` });
-    setDocName("");
-    setDocSummary("");
-    setShowUploadDialog(false);
+  const handleOpenUpload = () => {
+    if (documentFolders.length === 0) {
+      toast({ title: "Create a folder first", description: "Add a folder before uploading documents." });
+      setShowFolderDialog(true);
+      return;
+    }
+    setUploadFolderId(String(documentFolders[0].id));
+    setShowUploadDialog(true);
   };
 
-  const handleDownloadDoc = (doc: VaultDocument) => {
-    downloadFile(
-      `${doc.name.replace(/\.pdf$/i, "")}-summary.txt`,
-      `Document: ${doc.name}\nUploaded: ${doc.date} by ${doc.uploadedBy}\nSize: ${doc.size}\n\nSummary:\n${doc.summary}\n`,
-    );
+  const handleUploadDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetFolder = documentFolders.find((f) => String(f.id) === uploadFolderId) ?? documentFolders[0];
+    if (!targetFolder) return;
+
+    setUploading(true);
+    try {
+      let storageMeta: Pick<VaultDocument, "storageProvider" | "storagePath" | "fileUrl" | "mimeType"> = {};
+      if (selectedFile) {
+        const stored = await uploadColonyFile(selectedFile, "colony-documents", targetFolder.name);
+        storageMeta = {
+          storageProvider: stored.storageProvider,
+          storagePath: stored.storagePath,
+          fileUrl: stored.fileUrl,
+          mimeType: stored.mimeType,
+        };
+      }
+
+      addDocumentToFolder(targetFolder.id, {
+        name: docName.trim(),
+        size: docSize,
+        summary: docSummary.trim() || "Uploaded colony document",
+        ...storageMeta,
+      });
+
+      toast({
+        title: "Document Uploaded",
+        description: storageMeta.storageProvider === "supabase"
+          ? `Saved ${docName} to Supabase Storage.`
+          : `Saved ${docName} to Document Vault.`,
+      });
+      setSelectedFile(null);
+      setDocName("");
+      setDocSummary("");
+      setShowUploadDialog(false);
+    } catch (err) {
+      toast({
+        title: "Upload Failed",
+        description: err instanceof Error ? err.message : "Could not upload document.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleOpenPreview = async (doc: VaultDocument) => {
+    setPreviewDoc(doc);
+    const resolved = await resolveDownloadUrl({
+      storageProvider: doc.storageProvider,
+      bucket: "colony-documents",
+      storagePath: doc.storagePath,
+      fileUrl: doc.fileUrl,
+    });
+    setPreviewUrl(resolved);
+  };
+
+  const handleDownloadDoc = async (doc: VaultDocument) => {
+    const downloaded = await downloadStoredFile({
+      fileName: doc.name,
+      storageProvider: doc.storageProvider,
+      bucket: "colony-documents",
+      storagePath: doc.storagePath,
+      fileUrl: doc.fileUrl,
+    });
+
+    if (!downloaded) {
+      downloadFile(
+        `${doc.name.replace(/\.pdf$/i, "")}-summary.txt`,
+        `Document: ${doc.name}\nUploaded: ${doc.date} by ${doc.uploadedBy}\nSize: ${doc.size}\n\nSummary:\n${doc.summary}\n`,
+      );
+    }
     toast({ title: "Document Downloaded", description: `Saved ${doc.name}` });
   };
 
@@ -83,7 +152,7 @@ const DocumentVault = () => {
                 New Folder
               </Button>
               <Button
-                onClick={() => (isPremium ? setShowUploadDialog(true) : setShowPremiumModal(true))}
+                onClick={() => (isPremium ? handleOpenUpload() : setShowPremiumModal(true))}
               >
                 <Upload className="w-4 h-4 mr-2" />
                 Upload Document
@@ -99,7 +168,7 @@ const DocumentVault = () => {
             <Crown className="h-4 w-4 text-premium" />
             <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-foreground">
-                <strong>Premium Feature:</strong> Activate Premium (₹500/month) to upload new folders & documents.
+                <strong>Premium Feature:</strong> Activate Premium (₹500/month) to upload folders & PDFs to Supabase Storage.
               </span>
               <Button size="sm" className="bg-premium hover:bg-premium/90 text-premium-foreground" onClick={() => setShowPremiumModal(true)}>
                 Upgrade Now
@@ -125,72 +194,79 @@ const DocumentVault = () => {
             </CardContent>
           </Card>
         ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {documentFolders.map((folder) => {
-            const docs = folder.documents.filter(
-              (d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase()),
-            );
-            return (
-              <Card key={folder.id} className="hover:shadow-lg transition-all">
-                <CardHeader>
-                  <div className="flex items-center gap-3">
-                    <div className="w-12 h-12 bg-primary/10 rounded-xl flex items-center justify-center">
-                      <FolderOpen className="w-6 h-6 text-primary" />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {documentFolders.map((folder) => {
+              const docs = folder.documents.filter(
+                (d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase()),
+              );
+              return (
+                <Card key={folder.id} className="hover:shadow-lg transition-all">
+                  <CardHeader>
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 bg-primary/10 rounded-xl flex items-center justify-center">
+                        <FolderOpen className="w-6 h-6 text-primary" />
+                      </div>
+                      <div>
+                        <CardTitle className="text-lg">{folder.name}</CardTitle>
+                        <p className="text-sm text-muted-foreground">{folder.documents.length} documents</p>
+                      </div>
                     </div>
-                    <div>
-                      <CardTitle className="text-lg">{folder.name}</CardTitle>
-                      <p className="text-sm text-muted-foreground">{folder.documents.length} documents</p>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    {docs.length === 0 ? (
-                      <p className="text-sm text-muted-foreground">No matching documents in this folder.</p>
-                    ) : (
-                      docs.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="flex items-center justify-between p-3 bg-background/50 rounded-lg border border-border"
-                        >
-                          <div className="flex items-center gap-3 flex-1 min-w-0">
-                            <FileText className="w-5 h-5 text-destructive flex-shrink-0" />
-                            <div className="flex-1 min-w-0">
-                              <p className="font-medium text-sm truncate">{doc.name}</p>
-                              <p className="text-xs text-muted-foreground">
-                                {doc.size} • {doc.date} • {doc.uploadedBy}
-                              </p>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-3">
+                      {docs.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">No matching documents in this folder.</p>
+                      ) : (
+                        docs.map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="flex items-center justify-between p-3 bg-background/50 rounded-lg border border-border"
+                          >
+                            <div className="flex items-center gap-3 flex-1 min-w-0">
+                              <FileText className="w-5 h-5 text-destructive flex-shrink-0" />
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <p className="font-medium text-sm truncate">{doc.name}</p>
+                                  {doc.storageProvider && (
+                                    <Badge variant="outline" className="text-[10px]">
+                                      {doc.storageProvider === "supabase" ? "Cloud" : "Local"}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="text-xs text-muted-foreground">
+                                  {doc.size} • {doc.date} • {doc.uploadedBy}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 w-8 p-0"
+                                onClick={() => (isPremium ? handleOpenPreview(doc) : setShowPremiumModal(true))}
+                                title="Preview"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 w-8 p-0"
+                                onClick={() => (isPremium ? handleDownloadDoc(doc) : setShowPremiumModal(true))}
+                                title="Download"
+                              >
+                                <Download className="w-4 h-4" />
+                              </Button>
                             </div>
                           </div>
-                          <div className="flex items-center gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 w-8 p-0"
-                              onClick={() => (isPremium ? setPreviewDoc(doc) : setShowPremiumModal(true))}
-                              title="Preview"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-8 w-8 p-0"
-                              onClick={() => (isPremium ? handleDownloadDoc(doc) : setShowPremiumModal(true))}
-                              title="Download"
-                            >
-                              <Download className="w-4 h-4" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </div>
+                        ))
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
         )}
       </main>
 
@@ -216,6 +292,7 @@ const DocumentVault = () => {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Upload Colony Document</DialogTitle>
+            <DialogDescription>Uploads to Supabase Storage (colony-documents bucket) with local fallback</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleUploadDoc} className="space-y-4">
             <div className="space-y-1.5">
@@ -235,8 +312,10 @@ const DocumentVault = () => {
               <Label>Choose File</Label>
               <Input
                 type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.csv,.txt"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
+                  const file = e.target.files?.[0] ?? null;
+                  setSelectedFile(file);
                   if (file) {
                     setDocName(file.name);
                     setDocSize(`${Math.max(1, Math.round(file.size / 1024))} KB`);
@@ -254,14 +333,22 @@ const DocumentVault = () => {
             </div>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setShowUploadDialog(false)}>Cancel</Button>
-              <Button type="submit">Upload</Button>
+              <Button type="submit" disabled={uploading}>{uploading ? "Uploading..." : "Upload"}</Button>
             </div>
           </form>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={previewDoc !== null} onOpenChange={(o) => !o && setPreviewDoc(null)}>
-        <DialogContent>
+      <Dialog
+        open={previewDoc !== null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setPreviewDoc(null);
+            setPreviewUrl(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{previewDoc?.name}</DialogTitle>
             <DialogDescription>
@@ -273,6 +360,12 @@ const DocumentVault = () => {
               <div className="p-4 rounded-lg bg-muted/40 border border-border text-sm">
                 {previewDoc.summary}
               </div>
+              {previewUrl && previewDoc.mimeType?.startsWith("image/") && (
+                <img src={previewUrl} alt={previewDoc.name} className="max-h-80 rounded-lg border border-border mx-auto" />
+              )}
+              {previewUrl && previewDoc.mimeType === "application/pdf" && (
+                <iframe src={previewUrl} title={previewDoc.name} className="w-full h-80 rounded-lg border border-border" />
+              )}
               <Button className="w-full" onClick={() => handleDownloadDoc(previewDoc)}>
                 <Download className="w-4 h-4 mr-2" />
                 Download Document

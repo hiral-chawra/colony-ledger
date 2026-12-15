@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { hasPermission, Permission, ROLE_META, UserRole } from "@/lib/permissions";
+import { hasPermission, normalizeRole, Permission, ROLE_META, UserRole } from "@/lib/permissions";
 import { RazorpaySuccessPayload } from "@/lib/razorpay";
 
 export interface CurrentUser {
@@ -105,6 +105,9 @@ export interface ExpenseRequest {
   status: "pending" | "approved" | "rejected";
   approvedBy?: string;
   receiptName?: string;
+  receiptStorageProvider?: "supabase" | "local";
+  receiptStoragePath?: string;
+  receiptUrl?: string;
 }
 
 export interface LedgerTransaction {
@@ -208,6 +211,10 @@ export interface VaultDocument {
   date: string;
   uploadedBy: string;
   summary: string;
+  storageProvider?: "supabase" | "local";
+  storagePath?: string;
+  fileUrl?: string;
+  mimeType?: string;
 }
 
 export interface DocumentFolder {
@@ -323,7 +330,16 @@ interface ColonyContextValue extends ColonyState {
   generateMonthlyInvoices: (monthLabel: string) => number;
   payInvoice: (invoiceId: number, method: string, razorpayMeta?: RazorpaySuccessPayload) => PaymentRecord | null;
   reconcileOfflinePayment: (invoiceId: number, method: string, referenceNo: string) => void;
-  submitExpense: (expense: { title: string; amount: number; category: string; description: string; receiptName?: string }) => void;
+  submitExpense: (expense: {
+    title: string;
+    amount: number;
+    category: string;
+    description: string;
+    receiptName?: string;
+    receiptStorageProvider?: "supabase" | "local";
+    receiptStoragePath?: string;
+    receiptUrl?: string;
+  }) => void;
   reviewExpense: (expenseId: number, decision: "approved" | "rejected") => void;
 
   // Community & Operations
@@ -360,7 +376,20 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        return { ...DEFAULT_STATE, ...JSON.parse(saved) };
+        const parsed = JSON.parse(saved) as Partial<ColonyState>;
+        return {
+          ...DEFAULT_STATE,
+          ...parsed,
+          currentUser: {
+            ...DEFAULT_STATE.currentUser,
+            ...parsed.currentUser,
+            role: normalizeRole(parsed.currentUser?.role),
+          },
+          auditLogs: (parsed.auditLogs ?? []).map((log) => ({
+            ...log,
+            actorRole: normalizeRole(log.actorRole),
+          })),
+        };
       }
     } catch {
       // Ignore corrupt localStorage and fall back to empty defaults
@@ -655,7 +684,16 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   };
 
-  const submitExpense = (input: { title: string; amount: number; category: string; description: string; receiptName?: string }) => {
+  const submitExpense = (input: {
+    title: string;
+    amount: number;
+    category: string;
+    description: string;
+    receiptName?: string;
+    receiptStorageProvider?: "supabase" | "local";
+    receiptStoragePath?: string;
+    receiptUrl?: string;
+  }) => {
     setState((prev) => {
       const exp: ExpenseRequest = {
         id: nextId(prev.expenses),
@@ -667,6 +705,9 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         submittedBy: ROLE_META[prev.currentUser.role].shortLabel,
         status: "pending",
         receiptName: input.receiptName,
+        receiptStorageProvider: input.receiptStorageProvider,
+        receiptStoragePath: input.receiptStoragePath,
+        receiptUrl: input.receiptUrl,
       };
       return {
         ...prev,

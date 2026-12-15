@@ -7,7 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Building2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useColony } from "@/context/ColonyContext";
-import { ROLE_META, UserRole } from "@/lib/permissions";
+import { normalizeRole, ROLE_META } from "@/lib/permissions";
 import { supabase } from "@/lib/supabase";
 
 const Login = () => {
@@ -77,9 +77,9 @@ const Login = () => {
           toast({ title: "Membership requested", description: "A colony administrator must approve your account before you can continue." });
           return;
         }
-        loginAsRole("secretary", email.trim(), name.trim(), flatNo.trim());
-        toast({ title: "Colony account created", description: "You are signed in as the first colony secretary." });
-        navigate(ROLE_META.secretary.defaultRoute);
+        loginAsRole("committee", email.trim(), name.trim(), flatNo.trim());
+        toast({ title: "Colony account created", description: "You are signed in as Society Committee." });
+        navigate(ROLE_META.committee.defaultRoute);
         return;
       }
 
@@ -100,9 +100,9 @@ const Login = () => {
           colony_city: "",
         });
         if (!bootstrapError) {
-          loginAsRole("secretary", email.trim(), profileName, flatNo.trim());
-          toast({ title: "Colony set up", description: "You are signed in as its first secretary." });
-          navigate(ROLE_META.secretary.defaultRoute);
+          loginAsRole("committee", email.trim(), profileName, flatNo.trim());
+          toast({ title: "Colony set up", description: "You are signed in as Society Committee." });
+          navigate(ROLE_META.committee.defaultRoute);
           return;
         }
         const { error: requestError } = await supabase.rpc("request_colony_membership", { flat_number: flatNo.trim() });
@@ -111,7 +111,7 @@ const Login = () => {
         toast({ title: "Access pending", description: "Your account is signed in, but a colony administrator must add you as a member." });
         return;
       }
-      const role = membership.role as UserRole;
+      const role = normalizeRole(membership.role);
       const profileName = data.user.user_metadata.full_name || email.trim();
       loginAsRole(role, email.trim(), profileName, membership.flat_no || flatNo.trim());
       const colony = Array.isArray(membership.colonies) ? membership.colonies[0] : membership.colonies;

@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { AppHeader } from "@/components/AppHeader";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
+import { uploadColonyFile } from "@/lib/storage";
 
 const AddExpense = () => {
   const navigate = useNavigate();
@@ -20,7 +21,8 @@ const AddExpense = () => {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("maintenance");
   const [description, setDescription] = useState("");
-  const [receiptName, setReceiptName] = useState("");
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   if (currentUser.role === "guard") {
     return <GuardRestricted areaName="expense submission" />;
@@ -35,7 +37,7 @@ const AddExpense = () => {
             <CardHeader>
               <CardTitle>Committee Finance Access Required</CardTitle>
               <CardDescription>
-                Only President, Secretary, or Treasurer roles can submit colony expenses.
+                Only Society Committee or Society Treasurer roles can submit colony expenses.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -47,32 +49,66 @@ const AddExpense = () => {
     );
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    submitExpense({
-      title: title.trim(),
-      amount: Number(amount),
-      category,
-      description: description.trim(),
-      receiptName: receiptName || undefined,
-    });
-    toast({
-      title: "Expense Submitted for Approval",
-      description: "Added to the Maker-Checker approval queue in the Committee Admin Panel.",
-    });
-    navigate("/secretary");
+    setUploading(true);
+
+    try {
+      let receiptMeta:
+        | {
+            receiptName?: string;
+            receiptStorageProvider?: "supabase" | "local";
+            receiptStoragePath?: string;
+            receiptUrl?: string;
+          }
+        | undefined;
+
+      if (receiptFile) {
+        const stored = await uploadColonyFile(receiptFile, "expense-receipts", category);
+        receiptMeta = {
+          receiptName: stored.fileName,
+          receiptStorageProvider: stored.storageProvider,
+          receiptStoragePath: stored.storagePath,
+          receiptUrl: stored.fileUrl,
+        };
+      }
+
+      submitExpense({
+        title: title.trim(),
+        amount: Number(amount),
+        category,
+        description: description.trim(),
+        ...receiptMeta,
+      });
+
+      toast({
+        title: "Expense Submitted for Approval",
+        description: receiptMeta
+          ? `Receipt "${receiptMeta.receiptName}" uploaded (${receiptMeta.receiptStorageProvider === "supabase" ? "Supabase Storage" : "Local storage"}).`
+          : "Added to the approval queue in the Admin Panel.",
+      });
+      navigate("/secretary");
+    } catch (err) {
+      toast({
+        title: "Upload Failed",
+        description: err instanceof Error ? err.message : "Could not attach receipt.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploading(false);
+    }
   };
 
   return (
     <div className="min-h-screen bg-background">
-      <AppHeader title="Add Expense" subtitle="Submit a colony expense for committee approval" />
+      <AppHeader title="Add Expense" subtitle="Submit a colony expense for Treasurer approval" />
 
       <main className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <Card>
           <CardHeader>
             <CardTitle>Expense Details</CardTitle>
             <CardDescription>
-              All submitted expenses enter the Maker-Checker approval queue before posting to the ledger
+              Receipts upload to Supabase Storage when configured (with automatic local fallback) before Treasurer approval
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -141,7 +177,7 @@ const AddExpense = () => {
                 >
                   <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
                   <p className="text-sm text-muted-foreground">
-                    {receiptName ? `Selected: ${receiptName}` : "Click to attach receipt file"}
+                    {receiptFile ? `Selected: ${receiptFile.name}` : "Click to attach receipt file"}
                   </p>
                   <p className="text-xs text-muted-foreground mt-1">PDF, PNG, JPG up to 10MB</p>
                   <input
@@ -149,7 +185,7 @@ const AddExpense = () => {
                     id="receipt"
                     className="hidden"
                     accept=".pdf,.png,.jpg,.jpeg"
-                    onChange={(e) => setReceiptName(e.target.files?.[0]?.name ?? "")}
+                    onChange={(e) => setReceiptFile(e.target.files?.[0] ?? null)}
                   />
                 </label>
               </div>
@@ -158,8 +194,8 @@ const AddExpense = () => {
                 <Button type="button" variant="outline" className="flex-1" onClick={() => navigate(-1)}>
                   Cancel
                 </Button>
-                <Button type="submit" className="flex-1 h-12">
-                  Submit for Approval
+                <Button type="submit" className="flex-1 h-12" disabled={uploading}>
+                  {uploading ? "Uploading Receipt..." : "Submit for Approval"}
                 </Button>
               </div>
             </form>
