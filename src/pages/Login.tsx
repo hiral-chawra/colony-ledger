@@ -202,8 +202,8 @@ const Login = () => {
                   <Input id="confirmPassword" type="password" autoComplete="new-password" placeholder="Re-enter password" minLength={8} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required className="h-11 text-base" />
                 </div>}
                 {isLogin && !passwordRecovery && <div className="space-y-2">
-                  <Label htmlFor="flatNo" className="text-base">Flat No (optional)</Label>
-                  <Input id="flatNo" placeholder="e.g., A-101" value={flatNo} onChange={(e) => setFlatNo(e.target.value)} className="h-11 text-base" />
+                  <Label htmlFor="flatNo" className="text-base">Flat No</Label>
+                  <Input id="flatNo" placeholder="e.g., A-101" value={flatNo} onChange={(e) => setFlatNo(e.target.value)} required className="h-11 text-base" />
                 </div>}
                 <Button type="submit" className="w-full h-11 text-base font-semibold" disabled={busy}>
                   {busy ? "Please wait…" : passwordRecovery ? "Update password" : isLogin ? "Sign In" : "Create Account"}
