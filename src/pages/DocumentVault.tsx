@@ -1,0 +1,290 @@
+import { useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Crown, FileText, FolderOpen, Download, Eye, Upload, FolderPlus } from "lucide-react";
+import PremiumModal from "@/components/PremiumModal";
+import { AppHeader } from "@/components/AppHeader";
+import { useColony, VaultDocument } from "@/context/ColonyContext";
+import { downloadFile } from "@/lib/downloads";
+import { useToast } from "@/hooks/use-toast";
+
+const DocumentVault = () => {
+  const [showPremiumModal, setShowPremiumModal] = useState(false);
+  const [showFolderDialog, setShowFolderDialog] = useState(false);
+  const [showUploadDialog, setShowUploadDialog] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<VaultDocument | null>(null);
+  const [search, setSearch] = useState("");
+
+  const [newFolderName, setNewFolderName] = useState("");
+  const [uploadFolderId, setUploadFolderId] = useState<string>("1");
+  const [docName, setDocName] = useState("");
+  const [docSize, setDocSize] = useState("1.2 MB");
+  const [docSummary, setDocSummary] = useState("");
+
+  const { toast } = useToast();
+  const { isPremium, can, documentFolders, addDocumentFolder, addDocumentToFolder } = useColony();
+
+  const handleCreateFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newFolderName.trim()) return;
+    addDocumentFolder(newFolderName.trim());
+    toast({ title: "Folder Created", description: `Created "${newFolderName}" in Document Vault.` });
+    setNewFolderName("");
+    setShowFolderDialog(false);
+  };
+
+  const handleUploadDoc = (e: React.FormEvent) => {
+    e.preventDefault();
+    addDocumentToFolder(Number(uploadFolderId), {
+      name: docName.trim(),
+      size: docSize,
+      summary: docSummary.trim() || "Uploaded colony document",
+    });
+    toast({ title: "Document Uploaded", description: `Added ${docName} to Document Vault.` });
+    setDocName("");
+    setDocSummary("");
+    setShowUploadDialog(false);
+  };
+
+  const handleDownloadDoc = (doc: VaultDocument) => {
+    downloadFile(
+      `${doc.name.replace(/\.pdf$/i, "")}-summary.txt`,
+      `Document: ${doc.name}\nUploaded: ${doc.date} by ${doc.uploadedBy}\nSize: ${doc.size}\n\nSummary:\n${doc.summary}\n`,
+    );
+    toast({ title: "Document Downloaded", description: `Saved ${doc.name}` });
+  };
+
+  return (
+    <div className="min-h-screen bg-background">
+      <AppHeader
+        title="Document Vault"
+        subtitle="Bylaws, meeting minutes, vendor contracts, and financial audits"
+        onUpgradeClick={() => setShowPremiumModal(true)}
+        rightSlot={
+          can("manage_community") && (
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                onClick={() => (isPremium ? setShowFolderDialog(true) : setShowPremiumModal(true))}
+              >
+                <FolderPlus className="w-4 h-4 mr-2" />
+                New Folder
+              </Button>
+              <Button
+                onClick={() => (isPremium ? setShowUploadDialog(true) : setShowPremiumModal(true))}
+              >
+                <Upload className="w-4 h-4 mr-2" />
+                Upload Document
+              </Button>
+            </div>
+          )
+        }
+      />
+
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {!isPremium && (
+          <Alert className="mb-6 border-premium bg-premium/5">
+            <Crown className="h-4 w-4 text-premium" />
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-foreground">
+                <strong>Premium Feature:</strong> Activate Premium (₹500/month) to upload new folders & documents.
+              </span>
+              <Button size="sm" className="bg-premium hover:bg-premium/90 text-premium-foreground" onClick={() => setShowPremiumModal(true)}>
+                Upgrade Now
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <h2 className="text-2xl font-bold">Document Folders</h2>
+          <Input
+            placeholder="Search documents..."
+            className="w-64"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        {documentFolders.length === 0 ? (
+          <Card>
+            <CardContent className="py-12 text-center text-sm text-muted-foreground">
+              No document folders created yet. Create a folder to organize colony documents.
+            </CardContent>
+          </Card>
+        ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {documentFolders.map((folder) => {
+            const docs = folder.documents.filter(
+              (d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase()),
+            );
+            return (
+              <Card key={folder.id} className="hover:shadow-lg transition-all">
+                <CardHeader>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 bg-primary/10 rounded-xl flex items-center justify-center">
+                      <FolderOpen className="w-6 h-6 text-primary" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-lg">{folder.name}</CardTitle>
+                      <p className="text-sm text-muted-foreground">{folder.documents.length} documents</p>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-3">
+                    {docs.length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No matching documents in this folder.</p>
+                    ) : (
+                      docs.map((doc) => (
+                        <div
+                          key={doc.id}
+                          className="flex items-center justify-between p-3 bg-background/50 rounded-lg border border-border"
+                        >
+                          <div className="flex items-center gap-3 flex-1 min-w-0">
+                            <FileText className="w-5 h-5 text-destructive flex-shrink-0" />
+                            <div className="flex-1 min-w-0">
+                              <p className="font-medium text-sm truncate">{doc.name}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {doc.size} • {doc.date} • {doc.uploadedBy}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 w-8 p-0"
+                              onClick={() => (isPremium ? setPreviewDoc(doc) : setShowPremiumModal(true))}
+                              title="Preview"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 w-8 p-0"
+                              onClick={() => (isPremium ? handleDownloadDoc(doc) : setShowPremiumModal(true))}
+                              title="Download"
+                            >
+                              <Download className="w-4 h-4" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+        )}
+      </main>
+
+      <Dialog open={showFolderDialog} onOpenChange={setShowFolderDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Create Document Folder</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleCreateFolder} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Folder Name</Label>
+              <Input value={newFolderName} onChange={(e) => setNewFolderName(e.target.value)} required placeholder="e.g., Insurance Policies" />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowFolderDialog(false)}>Cancel</Button>
+              <Button type="submit">Create Folder</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showUploadDialog} onOpenChange={setShowUploadDialog}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Upload Colony Document</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleUploadDoc} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Target Folder</Label>
+              <Select value={uploadFolderId} onValueChange={setUploadFolderId}>
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {documentFolders.map((f) => (
+                    <SelectItem key={f.id} value={String(f.id)}>{f.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Choose File</Label>
+              <Input
+                type="file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    setDocName(file.name);
+                    setDocSize(`${Math.max(1, Math.round(file.size / 1024))} KB`);
+                  }
+                }}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Document Title / Filename</Label>
+              <Input value={docName} onChange={(e) => setDocName(e.target.value)} required placeholder="e.g., Lift-AMC-2026.pdf" />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Summary</Label>
+              <Textarea value={docSummary} onChange={(e) => setDocSummary(e.target.value)} placeholder="Brief summary of contents..." />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setShowUploadDialog(false)}>Cancel</Button>
+              <Button type="submit">Upload</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={previewDoc !== null} onOpenChange={(o) => !o && setPreviewDoc(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{previewDoc?.name}</DialogTitle>
+            <DialogDescription>
+              {previewDoc?.size} • Uploaded {previewDoc?.date} by {previewDoc?.uploadedBy}
+            </DialogDescription>
+          </DialogHeader>
+          {previewDoc && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-lg bg-muted/40 border border-border text-sm">
+                {previewDoc.summary}
+              </div>
+              <Button className="w-full" onClick={() => handleDownloadDoc(previewDoc)}>
+                <Download className="w-4 h-4 mr-2" />
+                Download Document
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <PremiumModal open={showPremiumModal} onOpenChange={setShowPremiumModal} />
+    </div>
+  );
+};
+
+export default DocumentVault;
