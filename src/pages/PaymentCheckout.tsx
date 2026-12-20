@@ -1,31 +1,71 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { CheckCircle2, CreditCard, ShieldCheck } from "lucide-react";
+import { CheckCircle2, CreditCard, Loader2, ShieldCheck } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
 import { GuardRestricted } from "@/components/GuardRestricted";
-import { RazorpayDemoModal } from "@/components/RazorpayDemoModal";
 import { useColony } from "@/context/ColonyContext";
-import { createDemoRazorpayOrder, RazorpayOrder, RazorpaySuccessPayload } from "@/lib/razorpay";
+import {
+  createMaintenanceRazorpayOrder,
+  fetchPaidMaintenanceInvoicesFromSupabase,
+  getConfiguredRazorpayKeyId,
+  openRazorpayCheckout,
+  RazorpayCheckoutCallbackPayload,
+  verifyMaintenanceRazorpayPayment,
+} from "@/lib/razorpay";
 import { useToast } from "@/hooks/use-toast";
+
+type CheckoutStage = "idle" | "creating-order" | "checkout-open" | "verifying";
 
 const PaymentCheckout = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { currentUser, invoices, colonyConfig, payInvoice } = useColony();
-  const [activeOrder, setActiveOrder] = useState<RazorpayOrder | null>(null);
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const { currentUser, invoices, colonyConfig, syncVerifiedInvoicePayment } = useColony();
+  const [stage, setStage] = useState<CheckoutStage>("idle");
+
+  const invoiceId = Number(id);
+  const invoice = invoices.find((inv) => inv.id === invoiceId);
+  const configuredKey = getConfiguredRazorpayKeyId();
+  const isTestMode = configuredKey ? configuredKey.startsWith("rzp_test_") : true;
+
+  // Reconcile if a delayed webhook already settled this invoice on the server
+  useEffect(() => {
+    if (!invoice || invoice.status === "paid") return;
+    let active = true;
+
+    fetchPaidMaintenanceInvoicesFromSupabase().then((paidRows) => {
+      if (!active) return;
+      const match = paidRows.find(
+        (row) =>
+          Number(row.local_invoice_id) === invoice.id &&
+          row.flat_no.trim().toUpperCase() === invoice.flatNo.trim().toUpperCase() &&
+          row.month.trim() === invoice.month.trim(),
+      );
+      if (match?.razorpay_order_id && match?.razorpay_payment_id) {
+        syncVerifiedInvoicePayment({
+          invoiceId: invoice.id,
+          method: match.payment_method || "Online",
+          razorpayOrderId: match.razorpay_order_id,
+          razorpayPaymentId: match.razorpay_payment_id,
+          paidAt: match.paid_at ?? undefined,
+          flatNo: match.flat_no,
+          month: match.month,
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [invoice, syncVerifiedInvoicePayment]);
 
   if (currentUser.role === "guard") {
     return <GuardRestricted areaName="payment checkout" />;
   }
-
-  const invoiceId = Number(id);
-  const invoice = invoices.find((inv) => inv.id === invoiceId);
 
   if (!invoice) {
     return (
@@ -46,33 +86,103 @@ const PaymentCheckout = () => {
     );
   }
 
-  const handleOpenRazorpay = () => {
-    const order = createDemoRazorpayOrder({
-      amountInRupees: invoice.amount,
-      receipt: `inv_${invoice.id}_${invoice.flatNo}`,
-      description: `${invoice.month} Maintenance (${invoice.flatNo})`,
-      notes: { invoiceId: String(invoice.id), flatNo: invoice.flatNo },
-    });
-    setActiveOrder(order);
-    setCheckoutOpen(true);
+  const handleVerifiedSuccess = async (payload: RazorpayCheckoutCallbackPayload) => {
+    setStage("verifying");
+    try {
+      const verification = await verifyMaintenanceRazorpayPayment(payload);
+      if (!verification.verified || !verification.payment) {
+        throw new Error("Server payment verification did not succeed.");
+      }
+
+      syncVerifiedInvoicePayment({
+        invoiceId: invoice.id,
+        method: verification.payment.method,
+        razorpayOrderId: verification.payment.razorpayOrderId,
+        razorpayPaymentId: verification.payment.razorpayPaymentId,
+        razorpaySignature: payload.razorpay_signature,
+        paidAt: verification.payment.paidAt,
+        flatNo: invoice.flatNo,
+        month: invoice.month,
+      });
+
+      toast({
+        title: "Razorpay Payment Verified",
+        description: `Paid ₹${invoice.amount.toLocaleString()} via ${verification.payment.method} (${verification.payment.razorpayPaymentId}).`,
+      });
+      navigate(`/invoice/${invoice.id}`);
+    } catch (err) {
+      toast({
+        title: "Payment Verification Failed",
+        description: err instanceof Error ? err.message : "Could not verify Razorpay signature.",
+        variant: "destructive",
+      });
+    } finally {
+      setStage("idle");
+    }
   };
 
-  const handlePaymentSuccess = (payload: RazorpaySuccessPayload) => {
-    payInvoice(invoice.id, payload.method, payload);
-    toast({
-      title: "Razorpay Payment Verified",
-      description: `Paid ₹${invoice.amount.toLocaleString()} via ${payload.method} (${payload.razorpay_payment_id}).`,
-    });
-    navigate(`/invoice/${invoice.id}`);
+  const handleOpenRazorpay = async () => {
+    if (stage !== "idle") return;
+    setStage("creating-order");
+
+    try {
+      const order = await createMaintenanceRazorpayOrder({
+        localInvoiceId: invoice.id,
+        flatNo: invoice.flatNo,
+        residentName: invoice.residentName,
+        month: invoice.month,
+        amountInRupees: invoice.amount,
+        dueDate: invoice.dueDate,
+        breakdown: invoice.breakdown,
+      });
+
+      setStage("checkout-open");
+      await openRazorpayCheckout({
+        order,
+        merchantName: colonyConfig.colonyName,
+        customerName: invoice.residentName,
+        customerEmail: currentUser.email,
+        onSuccess: (payload) => {
+          void handleVerifiedSuccess(payload);
+        },
+        onFailure: (reason) => {
+          setStage("idle");
+          toast({
+            title: "Payment Failed",
+            description: reason,
+            variant: "destructive",
+          });
+        },
+        onDismiss: () => {
+          setStage("idle");
+          toast({
+            title: "Payment Cancelled",
+            description: "Razorpay checkout was closed before completing payment.",
+          });
+        },
+      });
+    } catch (err) {
+      setStage("idle");
+      toast({
+        title: "Could Not Start Payment",
+        description: err instanceof Error ? err.message : "Unable to initialize Razorpay checkout.",
+        variant: "destructive",
+      });
+    }
   };
 
-  const handlePaymentFailure = (reason: string) => {
-    toast({
-      title: "Payment Failed",
-      description: reason,
-      variant: "destructive",
-    });
-  };
+  const buttonLabel = (() => {
+    switch (stage) {
+      case "creating-order":
+        return "Creating Secure Order...";
+      case "checkout-open":
+        return "Complete Payment in Razorpay...";
+      case "verifying":
+        return "Verifying Payment Signature...";
+      default:
+        return `Pay ₹${invoice.amount.toLocaleString()} with Razorpay`;
+    }
+  })();
 
   return (
     <div className="min-h-screen bg-background">
@@ -132,46 +242,44 @@ const PaymentCheckout = () => {
             <CardHeader>
               <div className="flex items-center justify-between">
                 <div>
-                  <CardTitle>Razorpay Checkout (Demo)</CardTitle>
+                  <CardTitle>Razorpay Checkout</CardTitle>
                   <CardDescription>
-                    Pay securely via UPI, Cards, NetBanking, or Wallets • Official UPI: {colonyConfig.upiId}
+                    Pay securely via UPI, Cards, NetBanking, or Wallets
+                    {colonyConfig.upiId ? ` • Official UPI: ${colonyConfig.upiId}` : ""}
                   </CardDescription>
                 </div>
-                <Badge variant="outline">Razorpay Ready</Badge>
+                <Badge variant="outline">{isTestMode ? "Test Mode" : "Razorpay Verified"}</Badge>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-start gap-3 p-4 rounded-lg bg-muted/40 border border-border text-sm">
                 <ShieldCheck className="w-5 h-5 text-success flex-shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <p className="font-medium text-foreground">Order → Checkout → Signature Verification Flow</p>
+                  <p className="font-medium text-foreground">Server-Verified Razorpay Checkout</p>
                   <p className="text-xs text-muted-foreground">
-                    Generates a Razorpay Order ID, opens Demo Razorpay Checkout, and records{" "}
-                    <code>razorpay_order_id</code> and <code>razorpay_payment_id</code> on your invoice and colony ledger.
+                    Creates a signed Razorpay Order on Supabase, opens Razorpay Checkout (UPI, Debit/Credit Cards,
+                    NetBanking, Wallets), and verifies payment signature and amount server-side before marking your
+                    invoice paid.
                   </p>
                 </div>
               </div>
 
-              <Button onClick={handleOpenRazorpay} className="w-full h-12 text-base font-semibold">
-                <CreditCard className="w-4 h-4 mr-2" />
-                Pay ₹{invoice.amount.toLocaleString()} with Razorpay
+              <Button
+                onClick={handleOpenRazorpay}
+                disabled={stage !== "idle"}
+                className="w-full h-12 text-base font-semibold"
+              >
+                {stage !== "idle" ? (
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                ) : (
+                  <CreditCard className="w-4 h-4 mr-2" />
+                )}
+                {buttonLabel}
               </Button>
             </CardContent>
           </Card>
         )}
       </main>
-
-      <RazorpayDemoModal
-        open={checkoutOpen}
-        onOpenChange={setCheckoutOpen}
-        order={activeOrder}
-        merchantName={colonyConfig.colonyName}
-        customerName={invoice.residentName}
-        customerEmail={currentUser.email}
-        upiId={colonyConfig.upiId}
-        onSuccess={handlePaymentSuccess}
-        onFailure={handlePaymentFailure}
-      />
     </div>
   );
 };

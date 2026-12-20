@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { hasPermission, normalizeRole, Permission, ROLE_META, UserRole } from "@/lib/permissions";
-import { RazorpaySuccessPayload } from "@/lib/razorpay";
+import { fetchPaidMaintenanceInvoicesFromSupabase, RazorpaySuccessPayload } from "@/lib/razorpay";
+import { supabase } from "@/lib/supabase";
 
 export interface CurrentUser {
   name: string;
@@ -329,6 +330,16 @@ interface ColonyContextValue extends ColonyState {
   // Billing, Invoices, Payments, Expenses
   generateMonthlyInvoices: (monthLabel: string) => number;
   payInvoice: (invoiceId: number, method: string, razorpayMeta?: RazorpaySuccessPayload) => PaymentRecord | null;
+  syncVerifiedInvoicePayment: (input: {
+    invoiceId: number;
+    method: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature?: string;
+    paidAt?: string;
+    flatNo?: string;
+    month?: string;
+  }) => void;
   reconcileOfflinePayment: (invoiceId: number, method: string, referenceNo: string) => void;
   submitExpense: (expense: {
     title: string;
@@ -371,6 +382,91 @@ function nextId(items: { id: number }[]): number {
   return items.length ? Math.max(...items.map((i) => i.id)) + 1 : 1;
 }
 
+function appendAudit(
+  prev: ColonyState,
+  action: string,
+  target: string,
+  details: string,
+  actorOverride?: CurrentUser,
+): AuditLogEntry[] {
+  const actor = actorOverride ?? prev.currentUser;
+  const entry: AuditLogEntry = {
+    id: nextId(prev.auditLogs),
+    timestamp: nowTimestamp(),
+    actorName: actor.name || ROLE_META[actor.role].shortLabel,
+    actorRole: actor.role,
+    action,
+    target,
+    details,
+  };
+  return [entry, ...prev.auditLogs];
+}
+
+function recordPaymentEffects(
+  prev: ColonyState,
+  invoice: Invoice,
+  method: string,
+  referenceNo: string,
+  actionLabel: string,
+  razorpayMeta?: {
+    razorpay_order_id?: string;
+    razorpay_payment_id?: string;
+    razorpay_signature?: string;
+  },
+  paidDateOverride?: string,
+): { nextState: ColonyState; payment: PaymentRecord } {
+  const paidDate = paidDateOverride ? paidDateOverride.slice(0, 10) : todayIso();
+  const payment: PaymentRecord = {
+    id: nextId(prev.payments),
+    invoiceId: invoice.id,
+    flatNo: invoice.flatNo,
+    date: paidDate,
+    month: invoice.month,
+    amount: invoice.amount,
+    method,
+    referenceNo,
+    razorpayOrderId: razorpayMeta?.razorpay_order_id,
+    razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
+    verified: true,
+  };
+  const ledgerEntry: LedgerTransaction = {
+    id: nextId(prev.ledgerTransactions),
+    date: paidDate,
+    type: "income",
+    description: `Maintenance - ${invoice.flatNo} (${invoice.month})`,
+    amount: invoice.amount,
+    category: "maintenance",
+    verified: true,
+  };
+  const nextState: ColonyState = {
+    ...prev,
+    invoices: prev.invoices.map((inv) =>
+      inv.id === invoice.id
+        ? {
+            ...inv,
+            status: "paid",
+            paidDate,
+            paymentMethod: method,
+            referenceNo,
+            razorpayOrderId: razorpayMeta?.razorpay_order_id,
+            razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
+            razorpaySignature: razorpayMeta?.razorpay_signature,
+          }
+        : inv,
+    ),
+    payments: [payment, ...prev.payments],
+    ledgerTransactions: [ledgerEntry, ...prev.ledgerTransactions],
+    residents: prev.residents.map((r) => (r.flatNo === invoice.flatNo ? { ...r, status: "paid" } : r)),
+    auditLogs: appendAudit(
+      prev,
+      actionLabel,
+      `${invoice.flatNo} - ${invoice.month}`,
+      `₹${invoice.amount.toLocaleString()} via ${method} (${referenceNo})`,
+    ),
+  };
+  return { nextState, payment };
+}
+
 export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<ColonyState>(() => {
     try {
@@ -404,26 +500,6 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Ignore storage quota errors
     }
   }, [state]);
-
-  const appendAudit = (
-    prev: ColonyState,
-    action: string,
-    target: string,
-    details: string,
-    actorOverride?: CurrentUser,
-  ): AuditLogEntry[] => {
-    const actor = actorOverride ?? prev.currentUser;
-    const entry: AuditLogEntry = {
-      id: nextId(prev.auditLogs),
-      timestamp: nowTimestamp(),
-      actorName: actor.name || ROLE_META[actor.role].shortLabel,
-      actorRole: actor.role,
-      action,
-      target,
-      details,
-    };
-    return [entry, ...prev.auditLogs];
-  };
 
   const can = (permission: Permission) => hasPermission(state.currentUser.role, permission);
 
@@ -608,66 +684,14 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return createdCount;
   };
 
-  const recordPaymentEffects = (
-    prev: ColonyState,
-    invoice: Invoice,
-    method: string,
-    referenceNo: string,
-    actionLabel: string,
-    razorpayMeta?: RazorpaySuccessPayload,
-  ): { nextState: ColonyState; payment: PaymentRecord } => {
-    const paidDate = todayIso();
-    const payment: PaymentRecord = {
-      id: nextId(prev.payments),
-      invoiceId: invoice.id,
-      flatNo: invoice.flatNo,
-      date: paidDate,
-      month: invoice.month,
-      amount: invoice.amount,
-      method,
-      referenceNo,
-      razorpayOrderId: razorpayMeta?.razorpay_order_id,
-      razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
-      verified: true,
-    };
-    const ledgerEntry: LedgerTransaction = {
-      id: nextId(prev.ledgerTransactions),
-      date: paidDate,
-      type: "income",
-      description: `Maintenance - ${invoice.flatNo} (${invoice.month})`,
-      amount: invoice.amount,
-      category: "maintenance",
-      verified: true,
-    };
-    const nextState: ColonyState = {
-      ...prev,
-      invoices: prev.invoices.map((inv) =>
-        inv.id === invoice.id
-          ? {
-              ...inv,
-              status: "paid",
-              paidDate,
-              paymentMethod: method,
-              referenceNo,
-              razorpayOrderId: razorpayMeta?.razorpay_order_id,
-              razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
-              razorpaySignature: razorpayMeta?.razorpay_signature,
-            }
-          : inv,
-      ),
-      payments: [payment, ...prev.payments],
-      ledgerTransactions: [ledgerEntry, ...prev.ledgerTransactions],
-      residents: prev.residents.map((r) => (r.flatNo === invoice.flatNo ? { ...r, status: "paid" } : r)),
-      auditLogs: appendAudit(prev, actionLabel, `${invoice.flatNo} - ${invoice.month}`, `₹${invoice.amount.toLocaleString()} via ${method} (${referenceNo})`),
-    };
-    return { nextState, payment };
-  };
-
   const payInvoice = (invoiceId: number, method: string, razorpayMeta?: RazorpaySuccessPayload): PaymentRecord | null => {
     let createdPayment: PaymentRecord | null = null;
     setState((prev) => {
       const invoice = prev.invoices.find((i) => i.id === invoiceId);
       if (!invoice || invoice.status === "paid") return prev;
+      if (razorpayMeta?.razorpay_payment_id && prev.payments.some((p) => p.razorpayPaymentId === razorpayMeta.razorpay_payment_id)) {
+        return prev;
+      }
       const ref = razorpayMeta?.razorpay_payment_id ?? `${method.toUpperCase().slice(0, 4)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
       const { nextState, payment } = recordPaymentEffects(prev, invoice, method, ref, "Paid Maintenance Invoice", razorpayMeta);
       createdPayment = payment;
@@ -675,6 +699,77 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
     return createdPayment;
   };
+
+  const syncVerifiedInvoicePayment = useCallback((input: {
+    invoiceId: number;
+    method: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature?: string;
+    paidAt?: string;
+    flatNo?: string;
+    month?: string;
+  }) => {
+    setState((prev) => {
+      const invoice = prev.invoices.find((inv) => {
+        if (inv.id !== input.invoiceId) return false;
+        if (input.flatNo && inv.flatNo.trim().toUpperCase() !== input.flatNo.trim().toUpperCase()) return false;
+        if (input.month && inv.month.trim() !== input.month.trim()) return false;
+        return true;
+      });
+      if (!invoice || invoice.status === "paid") return prev;
+      if (prev.payments.some((p) => p.razorpayPaymentId === input.razorpayPaymentId)) return prev;
+
+      return recordPaymentEffects(
+        prev,
+        invoice,
+        input.method,
+        input.razorpayPaymentId,
+        "Verified Razorpay Payment",
+        {
+          razorpay_order_id: input.razorpayOrderId,
+          razorpay_payment_id: input.razorpayPaymentId,
+          razorpay_signature: input.razorpaySignature,
+        },
+        input.paidAt,
+      ).nextState;
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    const reconcileServerPayments = async () => {
+      const serverPaid = await fetchPaidMaintenanceInvoicesFromSupabase();
+      if (!active || serverPaid.length === 0) return;
+
+      for (const row of serverPaid) {
+        if (!row.razorpay_payment_id || !row.razorpay_order_id) continue;
+        syncVerifiedInvoicePayment({
+          invoiceId: Number(row.local_invoice_id),
+          method: row.payment_method || "Online",
+          razorpayOrderId: row.razorpay_order_id,
+          razorpayPaymentId: row.razorpay_payment_id,
+          paidAt: row.paid_at ?? undefined,
+          flatNo: row.flat_no,
+          month: row.month,
+        });
+      }
+    };
+
+    reconcileServerPayments();
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+        reconcileServerPayments();
+      }
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [syncVerifiedInvoicePayment]);
 
   const reconcileOfflinePayment = (invoiceId: number, method: string, referenceNo: string) => {
     setState((prev) => {
@@ -1011,6 +1106,7 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         rejectRegistration,
         generateMonthlyInvoices,
         payInvoice,
+        syncVerifiedInvoicePayment,
         reconcileOfflinePayment,
         submitExpense,
         reviewExpense,
