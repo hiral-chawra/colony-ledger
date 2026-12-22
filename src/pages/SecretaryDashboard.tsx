@@ -54,6 +54,7 @@ import { ROLE_META, isCommitteeRole } from "@/lib/permissions";
 import { downloadCsv } from "@/lib/downloads";
 import { downloadStoredFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
+import { SecretaryApprovalQueue } from "@/components/SecretaryApprovalQueue";
 
 const SecretaryDashboard = () => {
   const [showPremiumModal, setShowPremiumModal] = useState(false);
@@ -288,6 +289,7 @@ const SecretaryDashboard = () => {
           </Card>
         </div>
 
+        {can("approve_onboarding") && <div className="mb-6"><SecretaryApprovalQueue /></div>}
         <Tabs key={currentUser.role} defaultValue="overview" className="space-y-6">
           <TabsList className="flex flex-wrap h-auto gap-1">
             <TabsTrigger value="overview">Committee Tools</TabsTrigger>

@@ -2,6 +2,12 @@
 
 The migration extends the existing `invoices`, `payments`, and `ledger_transactions` tables. It adds webhook event deduplication and the service-role-only `record_razorpay_payment` RPC, which records a captured payment, marks its invoice paid, and creates the matching ledger entry in one transaction.
 
+## Resident signup and exit review
+
+New resident signups submit a pending residency request with a required flat number. Only active committee, president, or secretary memberships can approve or reject it. Rejections count against five attempts per account. The secretary queue appears on `/secretary`, refreshes every 15 seconds, and includes account exit requests.
+
+When an exit request is approved, the former resident's colony membership is suspended and the resident directory entry becomes **Awaiting new owner**. Historical invoices and payment rows remain intact. This removes Colony Ledger access; it does not delete the Supabase Auth identity.
+
 ## Edge Functions
 
 - `razorpay-create-order` — requires a signed-in user with an active colony membership matching the invoice flat.

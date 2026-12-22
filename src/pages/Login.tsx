@@ -52,11 +52,12 @@ const Login = () => {
 
       if (!isLogin) {
         if (password !== confirmPassword) throw new Error("The passwords do not match.");
+        if (!flatNo.trim()) throw new Error("Flat number is required.");
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
-            data: { full_name: name.trim() },
+            data: { full_name: name.trim(), flat_no: flatNo.trim().toUpperCase(), resident_type: "owner" },
             emailRedirectTo: `${emailRedirectTo}?verified=1`,
           },
         });
@@ -66,20 +67,12 @@ const Login = () => {
           toast({ title: "Verification email sent", description: `Check ${email.trim()} and confirm your address.` });
           return;
         }
-        const { error: setupError } = await supabase.rpc("bootstrap_first_colony", {
-          colony_name: name.trim() ? `${name.trim()}'s Colony` : "My Colony",
-          colony_city: "",
+        const { error: requestError } = await supabase.rpc("submit_residency_request", {
+          p_flat_no: flatNo.trim(), p_name: name.trim(), p_phone: "", p_resident_type: "owner",
         });
-        if (setupError) {
-          const { error: requestError } = await supabase.rpc("request_colony_membership", { flat_number: flatNo.trim() });
-          if (requestError) throw requestError;
-          await supabase.auth.signOut();
-          toast({ title: "Membership requested", description: "A colony administrator must approve your account before you can continue." });
-          return;
-        }
-        loginAsRole("committee", email.trim(), name.trim(), flatNo.trim());
-        toast({ title: "Colony account created", description: "You are signed in as Society Committee." });
-        navigate(ROLE_META.committee.defaultRoute);
+        if (requestError) throw requestError;
+        toast({ title: "Signup submitted", description: "The Society Committee must verify and approve your residency." });
+        navigate("/pending-approval");
         return;
       }
 
@@ -87,28 +80,33 @@ const Login = () => {
       if (error) throw error;
       const { data: membership, error: membershipError } = await supabase
         .from("colony_members")
-        .select("role, flat_no, colonies(name)")
+        .select("role, status, flat_no, rejection_count, colonies(name)")
         .eq("user_id", data.user.id)
-        .eq("status", "active")
         .limit(1)
         .maybeSingle();
       if (membershipError) throw membershipError;
       if (!membership) {
-        const profileName = data.user.user_metadata.full_name || email.trim();
-        const { error: bootstrapError } = await supabase.rpc("bootstrap_first_colony", {
-          colony_name: `${profileName}'s Colony`,
-          colony_city: "",
+        const profileName = String(data.user.user_metadata.full_name || email.trim());
+        const { error: requestError } = await supabase.rpc("submit_residency_request", {
+          p_flat_no: flatNo.trim(), p_name: profileName,
+          p_phone: String(data.user.user_metadata.phone ?? ""),
+          p_resident_type: String(data.user.user_metadata.resident_type ?? "owner"),
         });
-        if (!bootstrapError) {
-          loginAsRole("committee", email.trim(), profileName, flatNo.trim());
-          toast({ title: "Colony set up", description: "You are signed in as Society Committee." });
-          navigate(ROLE_META.committee.defaultRoute);
-          return;
-        }
-        const { error: requestError } = await supabase.rpc("request_colony_membership", { flat_number: flatNo.trim() });
         if (requestError) throw requestError;
+        toast({ title: "Signup submitted", description: "The Society Committee must verify and approve your residency." });
+        navigate("/pending-approval");
+        return;
+      }
+      if (membership.status === "pending" || membership.status === "suspended") {
+        navigate("/pending-approval");
+        return;
+      }
+      if (membership.flat_no.trim().toLowerCase() !== flatNo.trim().toLowerCase()) {
         await supabase.auth.signOut();
-        toast({ title: "Access pending", description: "Your account is signed in, but a colony administrator must add you as a member." });
+        throw new Error("The flat number does not match this approved account.");
+      }
+      if (membership.status !== "active") {
+        navigate("/pending-approval");
         return;
       }
       const role = normalizeRole(membership.role);
@@ -188,6 +186,10 @@ const Login = () => {
                 {!isLogin && !passwordRecovery && <div className="space-y-2">
                   <Label htmlFor="name" className="text-base">Full Name</Label>
                   <Input id="name" autoComplete="name" placeholder="Enter your name" value={name} onChange={(e) => setName(e.target.value)} required className="h-11 text-base" />
+                </div>}
+                {!isLogin && !passwordRecovery && <div className="space-y-2">
+                  <Label htmlFor="signupFlatNo" className="text-base">Flat No</Label>
+                  <Input id="signupFlatNo" placeholder="e.g., A-101" value={flatNo} onChange={(e) => setFlatNo(e.target.value)} required className="h-11 text-base" />
                 </div>}
                 {!passwordRecovery && <div className="space-y-2">
                   <Label htmlFor="email" className="text-base">Email</Label>
