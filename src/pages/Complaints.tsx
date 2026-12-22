@@ -7,11 +7,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Plus, Lock, Crown, MessageSquare } from "lucide-react";
+import { Plus, Lock, Crown, MessageSquare, Paperclip, Eye } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
+import { FileUploadField } from "@/components/FileUploadField";
+import { FilePreviewDialog, PreviewableFile } from "@/components/FilePreviewDialog";
 import { useColony } from "@/context/ColonyContext";
+import { uploadColonyFile } from "@/lib/storage";
 
 const Complaints = () => {
   const { toast } = useToast();
@@ -21,25 +24,47 @@ const Complaints = () => {
   const [description, setDescription] = useState("");
   const [anonymous, setAnonymous] = useState(false);
   const [priority, setPriority] = useState<"low" | "medium" | "high">("medium");
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
 
   const { isPremium, can, complaints, addComplaint, updateComplaint } = useColony();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    addComplaint({
-      title: title.trim(),
-      description: description.trim(),
-      priority: isPremium ? priority : "medium",
-      anonymous: isPremium ? anonymous : false,
-    });
-    toast({
-      title: "Complaint Submitted",
-      description: "Your complaint has been registered and assigned a tracking entry.",
-    });
-    setTitle("");
-    setDescription("");
-    setAnonymous(false);
-    setShowForm(false);
+    setUploading(true);
+    try {
+      const attachment = attachmentFile
+        ? await uploadColonyFile(attachmentFile, "complaint-media", "complaints")
+        : undefined;
+
+      addComplaint({
+        title: title.trim(),
+        description: description.trim(),
+        priority: isPremium ? priority : "medium",
+        anonymous: isPremium ? anonymous : false,
+        attachment,
+      });
+      toast({
+        title: "Complaint Submitted",
+        description: attachment
+          ? `Registered with photo attachment "${attachment.fileName}".`
+          : "Your complaint has been registered and assigned a tracking entry.",
+      });
+      setTitle("");
+      setDescription("");
+      setAnonymous(false);
+      setAttachmentFile(null);
+      setShowForm(false);
+    } catch (err) {
+      toast({
+        title: "Upload Failed",
+        description: err instanceof Error ? err.message : "Could not attach photo.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploading(false);
+    }
   };
 
   const getStatusColor = (status: string) => {
@@ -104,6 +129,15 @@ const Complaints = () => {
                   />
                 </div>
 
+                <FileUploadField
+                  label="Attach Photo / Evidence (optional)"
+                  value={attachmentFile}
+                  onChange={setAttachmentFile}
+                  accept=".jpg,.jpeg,.png,.webp,.pdf"
+                  hint="Drag and drop photo of water leak, lift issue, or parking violation (max 5 MB)"
+                  disabled={uploading}
+                />
+
                 <div className="space-y-4 p-4 border border-premium/20 rounded-lg bg-premium/5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
@@ -166,8 +200,8 @@ const Complaints = () => {
                   <Button type="button" variant="outline" className="flex-1" onClick={() => setShowForm(false)}>
                     Cancel
                   </Button>
-                  <Button type="submit" className="flex-1 h-12">
-                    Submit Complaint
+                  <Button type="submit" className="flex-1 h-12" disabled={uploading}>
+                    {uploading ? "Uploading Attachment..." : "Submit Complaint"}
                   </Button>
                 </div>
               </form>
@@ -206,6 +240,31 @@ const Complaints = () => {
                           </>
                         )}
                       </div>
+                      {complaint.attachment && (
+                        <div className="mt-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() =>
+                              setPreviewFile({
+                                fileName: complaint.attachment!.fileName,
+                                subtitle: `Complaint attachment • ${complaint.title}`,
+                                storageProvider: complaint.attachment!.storageProvider,
+                                bucket: complaint.attachment!.bucket,
+                                storagePath: complaint.attachment!.storagePath,
+                                fileUrl: complaint.attachment!.fileUrl,
+                                mimeType: complaint.attachment!.mimeType,
+                              })
+                            }
+                          >
+                            <Paperclip className="w-3 h-3 mr-1" />
+                            <Eye className="w-3 h-3 mr-1" />
+                            View Attachment ({complaint.attachment.fileName})
+                          </Button>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
@@ -261,6 +320,8 @@ const Complaints = () => {
           </div>
         )}
       </main>
+
+      <FilePreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />
 
       <PremiumModal open={showPremiumModal} onOpenChange={setShowPremiumModal} />
     </div>

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,8 +21,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Plus, UserPlus, Download, Upload, Send, CheckCircle2, XCircle } from "lucide-react";
+import { Plus, UserPlus, Download, Send, CheckCircle2, XCircle } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
+import { BulkCsvImportCard } from "@/components/BulkCsvImportCard";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { Resident, useColony } from "@/context/ColonyContext";
 import { downloadCsv } from "@/lib/downloads";
@@ -30,7 +31,6 @@ import { useToast } from "@/hooks/use-toast";
 
 const ManageResidents = () => {
   const { toast } = useToast();
-  const csvInputRef = useRef<HTMLInputElement | null>(null);
   const {
     currentUser,
     can,
@@ -38,7 +38,6 @@ const ManageResidents = () => {
     pendingRegistrations,
     addResident,
     updateResident,
-    importResidents,
     approveRegistration,
     rejectRegistration,
     logBulkMessage,
@@ -119,40 +118,6 @@ const ManageResidents = () => {
       toast({ title: "Resident Added", description: `${name} (${flatNo.toUpperCase()}) added to directory.` });
     }
     setShowResidentDialog(false);
-  };
-
-  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const parsed: Omit<Resident, "id">[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-      const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
-      if (i === 0 && cols[0]?.toLowerCase().includes("flat")) continue;
-      if (!cols[0] || !cols[1]) continue;
-      const flat = cols[0].toUpperCase();
-      parsed.push({
-        flatNo: flat,
-        block: flat.split("-")[0] || "A",
-        name: cols[1],
-        phone: cols[2] || "+91 98000 00000",
-        email: cols[3] || `${flat.toLowerCase()}@colony.local`,
-        residentType: cols[4]?.toLowerCase() === "tenant" ? "tenant" : "owner",
-        status: cols[5]?.toLowerCase() === "paid" ? "paid" : cols[5]?.toLowerCase() === "overdue" ? "overdue" : "pending",
-        areaSqFt: Number(cols[6]) || 1200,
-        isPremium: false,
-      });
-    }
-
-    if (parsed.length > 0) {
-      importResidents(parsed);
-      toast({ title: "CSV Imported", description: `Added ${parsed.length} residents from ${file.name}.` });
-    } else {
-      toast({ title: "No Valid Rows Found", description: "Expected columns: FlatNo, Name, Phone, Email, Type, Status" });
-    }
-    e.target.value = "";
   };
 
   const handleDownloadCsv = () => {
@@ -310,6 +275,8 @@ const ManageResidents = () => {
           </CardContent>
         </Card>
 
+        {can("manage_residents") && <BulkCsvImportCard mode="residents" />}
+
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
@@ -318,19 +285,6 @@ const ManageResidents = () => {
             </div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-3">
-            <input
-              ref={csvInputRef}
-              type="file"
-              accept=".csv,text/csv"
-              className="hidden"
-              onChange={handleCsvUpload}
-            />
-            {can("manage_residents") && (
-              <Button variant="outline" onClick={() => csvInputRef.current?.click()}>
-                <Upload className="w-4 h-4 mr-2" />
-                Import from CSV
-              </Button>
-            )}
             <Button variant="outline" onClick={handleDownloadCsv}>
               <Download className="w-4 h-4 mr-2" />
               Download List (CSV)

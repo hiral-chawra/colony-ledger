@@ -3,22 +3,37 @@ import { useNavigate, useParams } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
-import { CheckCircle2, CreditCard, ShieldCheck } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CheckCircle2, Clock, CreditCard, Eye, ShieldCheck, Upload } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
+import { FileUploadField } from "@/components/FileUploadField";
+import { FilePreviewDialog, PreviewableFile } from "@/components/FilePreviewDialog";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { RazorpayDemoModal } from "@/components/RazorpayDemoModal";
 import { useColony } from "@/context/ColonyContext";
 import { createDemoRazorpayOrder, RazorpayOrder, RazorpaySuccessPayload } from "@/lib/razorpay";
+import { uploadColonyFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
 
 const PaymentCheckout = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { currentUser, invoices, colonyConfig, payInvoice } = useColony();
+  const { currentUser, invoices, colonyConfig, offlinePaymentProofs, payInvoice, submitOfflinePaymentProof } = useColony();
   const [activeOrder, setActiveOrder] = useState<RazorpayOrder | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const [offlineMethod, setOfflineMethod] = useState("UPI");
+  const [offlineRef, setOfflineRef] = useState("");
+  const [offlineNotes, setOfflineNotes] = useState("");
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
 
   if (currentUser.role === "guard") {
     return <GuardRestricted areaName="payment checkout" />;
@@ -72,6 +87,48 @@ const PaymentCheckout = () => {
       description: reason,
       variant: "destructive",
     });
+  };
+
+  const invoiceProofs = offlinePaymentProofs.filter((p) => p.invoiceId === invoice.id);
+  const hasPendingProof = invoiceProofs.some((p) => p.status === "pending");
+
+  const handleSubmitOfflineProof = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!proofFile) {
+      toast({
+        title: "Screenshot Required",
+        description: "Please attach your UPI or bank transfer screenshot before submitting.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setUploadingProof(true);
+    try {
+      const stored = await uploadColonyFile(proofFile, "payment-proofs", invoice.flatNo);
+      submitOfflinePaymentProof({
+        invoiceId: invoice.id,
+        method: offlineMethod,
+        referenceNo: offlineRef.trim(),
+        notes: offlineNotes.trim() || undefined,
+        proofAttachment: stored,
+      });
+      toast({
+        title: "Payment Proof Submitted",
+        description: "Sent to the Treasurer for offline payment reconciliation.",
+      });
+      setProofFile(null);
+      setOfflineRef("");
+      setOfflineNotes("");
+    } catch (err) {
+      toast({
+        title: "Upload Failed",
+        description: err instanceof Error ? err.message : "Could not upload payment proof.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingProof(false);
+    }
   };
 
   return (
@@ -128,38 +185,162 @@ const PaymentCheckout = () => {
             </CardContent>
           </Card>
         ) : (
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle>Razorpay Checkout (Demo)</CardTitle>
-                  <CardDescription>
-                    Pay securely via UPI, Cards, NetBanking, or Wallets • Official UPI: {colonyConfig.upiId}
-                  </CardDescription>
-                </div>
-                <Badge variant="outline">Razorpay Ready</Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-start gap-3 p-4 rounded-lg bg-muted/40 border border-border text-sm">
-                <ShieldCheck className="w-5 h-5 text-success flex-shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-medium text-foreground">Order → Checkout → Signature Verification Flow</p>
-                  <p className="text-xs text-muted-foreground">
-                    Generates a Razorpay Order ID, opens Demo Razorpay Checkout, and records{" "}
-                    <code>razorpay_order_id</code> and <code>razorpay_payment_id</code> on your invoice and colony ledger.
-                  </p>
-                </div>
-              </div>
+          <Tabs defaultValue="online" className="space-y-4">
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="online">Pay Online (Razorpay)</TabsTrigger>
+              <TabsTrigger value="offline">Upload Offline Payment Proof</TabsTrigger>
+            </TabsList>
 
-              <Button onClick={handleOpenRazorpay} className="w-full h-12 text-base font-semibold">
-                <CreditCard className="w-4 h-4 mr-2" />
-                Pay ₹{invoice.amount.toLocaleString()} with Razorpay
-              </Button>
-            </CardContent>
-          </Card>
+            <TabsContent value="online">
+              <Card>
+                <CardHeader>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <CardTitle>Razorpay Checkout (Demo)</CardTitle>
+                      <CardDescription>
+                        Pay securely via UPI, Cards, NetBanking, or Wallets • Official UPI: {colonyConfig.upiId || "Not set"}
+                      </CardDescription>
+                    </div>
+                    <Badge variant="outline">Razorpay Ready</Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="flex items-start gap-3 p-4 rounded-lg bg-muted/40 border border-border text-sm">
+                    <ShieldCheck className="w-5 h-5 text-success flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-medium text-foreground">Order → Checkout → Signature Verification Flow</p>
+                      <p className="text-xs text-muted-foreground">
+                        Generates a Razorpay Order ID, opens Demo Razorpay Checkout, and records{" "}
+                        <code>razorpay_order_id</code> and <code>razorpay_payment_id</code> on your invoice and colony ledger.
+                      </p>
+                    </div>
+                  </div>
+
+                  <Button onClick={handleOpenRazorpay} className="w-full h-12 text-base font-semibold">
+                    <CreditCard className="w-4 h-4 mr-2" />
+                    Pay ₹{invoice.amount.toLocaleString()} with Razorpay
+                  </Button>
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="offline">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Log Direct UPI / Bank Transfer</CardTitle>
+                  <CardDescription>
+                    Upload your UPI or bank transfer screenshot for Treasurer verification
+                    {colonyConfig.upiId ? ` • Society UPI: ${colonyConfig.upiId}` : ""}
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {invoiceProofs.length > 0 && (
+                    <div className="space-y-2">
+                      {invoiceProofs.map((proof) => (
+                        <div
+                          key={proof.id}
+                          className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-border bg-muted/30 text-sm"
+                        >
+                          <div className="flex items-center gap-2">
+                            <Clock className="w-4 h-4 text-primary" />
+                            <div>
+                              <p className="font-medium">
+                                {proof.method} • Ref: {proof.referenceNo}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                Submitted {proof.submittedAt} • {proof.proofAttachment.fileName}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Badge variant={proof.status === "rejected" ? "destructive" : "secondary"}>
+                              {proof.status.toUpperCase()}
+                            </Badge>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setPreviewFile({
+                                  fileName: proof.proofAttachment.fileName,
+                                  subtitle: `${proof.method} • Ref: ${proof.referenceNo}`,
+                                  storageProvider: proof.proofAttachment.storageProvider,
+                                  bucket: proof.proofAttachment.bucket,
+                                  storagePath: proof.proofAttachment.storagePath,
+                                  fileUrl: proof.proofAttachment.fileUrl,
+                                  mimeType: proof.proofAttachment.mimeType,
+                                })
+                              }
+                            >
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              View
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!hasPendingProof && (
+                    <form onSubmit={handleSubmitOfflineProof} className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <Label>Payment Method</Label>
+                          <Select value={offlineMethod} onValueChange={setOfflineMethod}>
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="UPI">Direct UPI</SelectItem>
+                              <SelectItem value="Bank Transfer">NEFT / IMPS / RTGS</SelectItem>
+                              <SelectItem value="Cheque">Cheque</SelectItem>
+                              <SelectItem value="Cash">Cash Receipt</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label>UTR / Transaction / Cheque No.</Label>
+                          <Input
+                            value={offlineRef}
+                            onChange={(e) => setOfflineRef(e.target.value)}
+                            placeholder="e.g., UTR40291837465"
+                            required
+                          />
+                        </div>
+                      </div>
+
+                      <FileUploadField
+                        label="Payment Screenshot / Slip"
+                        value={proofFile}
+                        onChange={setProofFile}
+                        accept=".jpg,.jpeg,.png,.pdf"
+                        hint="Drag and drop UPI or bank transfer screenshot (JPG, PNG, PDF · max 5 MB)"
+                        disabled={uploadingProof}
+                      />
+
+                      <div className="space-y-1.5">
+                        <Label>Notes (optional)</Label>
+                        <Textarea
+                          value={offlineNotes}
+                          onChange={(e) => setOfflineNotes(e.target.value)}
+                          placeholder="Paid from HDFC account / GPay..."
+                        />
+                      </div>
+
+                      <Button type="submit" className="w-full h-11" disabled={uploadingProof}>
+                        <Upload className="w-4 h-4 mr-2" />
+                        {uploadingProof ? "Uploading Proof..." : "Submit Proof for Verification"}
+                      </Button>
+                    </form>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
         )}
       </main>
+
+      <FilePreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />
 
       <RazorpayDemoModal
         open={checkoutOpen}

@@ -13,10 +13,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Crown, UserCheck, Clock, CheckCircle2, AlertCircle, Plus, LogOut as LogOutIcon } from "lucide-react";
+import { Crown, UserCheck, Clock, CheckCircle2, AlertCircle, Plus, LogOut as LogOutIcon, Camera, Eye } from "lucide-react";
 import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
+import { FileUploadField } from "@/components/FileUploadField";
+import { FilePreviewDialog, PreviewableFile } from "@/components/FilePreviewDialog";
 import { useColony, VisitorEntry } from "@/context/ColonyContext";
+import { uploadColonyFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
 
 const VisitorManagement = () => {
@@ -31,6 +34,9 @@ const VisitorManagement = () => {
   const [flat, setFlat] = useState("");
   const [purpose, setPurpose] = useState("Guest");
   const [vehicleNo, setVehicleNo] = useState("");
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
 
   const { toast } = useToast();
   const { currentUser, isPremium, can, visitors, addVisitor, checkoutVisitor } = useColony();
@@ -46,21 +52,43 @@ const VisitorManagement = () => {
     return matchesStatus && matchesSearch;
   });
 
-  const handleAddVisitor = (e: React.FormEvent) => {
+  const handleAddVisitor = async (e: React.FormEvent) => {
     e.preventDefault();
-    addVisitor({
-      name: name.trim(),
-      phone: phone.trim(),
-      flat: flat.trim().toUpperCase(),
-      purpose,
-      vehicleNo: vehicleNo.trim() || undefined,
-    });
-    toast({ title: "Visitor Checked In", description: `${name} logged for Flat ${flat.toUpperCase()}.` });
-    setName("");
-    setPhone("");
-    setFlat("");
-    setVehicleNo("");
-    setShowAddDialog(false);
+    setUploadingMedia(true);
+    try {
+      const mediaAttachment = mediaFile
+        ? await uploadColonyFile(mediaFile, "visitor-media", flat.trim().toUpperCase() || "gate")
+        : undefined;
+
+      addVisitor({
+        name: name.trim(),
+        phone: phone.trim(),
+        flat: flat.trim().toUpperCase(),
+        purpose,
+        vehicleNo: vehicleNo.trim() || undefined,
+        mediaAttachment,
+      });
+      toast({
+        title: "Visitor Checked In",
+        description: mediaAttachment
+          ? `${name} logged for Flat ${flat.toUpperCase()} with gate media.`
+          : `${name} logged for Flat ${flat.toUpperCase()}.`,
+      });
+      setName("");
+      setPhone("");
+      setFlat("");
+      setVehicleNo("");
+      setMediaFile(null);
+      setShowAddDialog(false);
+    } catch (err) {
+      toast({
+        title: "Upload Failed",
+        description: err instanceof Error ? err.message : "Could not save visitor media.",
+        variant: "destructive",
+      });
+    } finally {
+      setUploadingMedia(false);
+    }
   };
 
   return (
@@ -181,6 +209,26 @@ const VisitorManagement = () => {
                     </Badge>
                   </div>
                   <div className="flex gap-2">
+                    {visitor.mediaAttachment && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setPreviewFile({
+                            fileName: visitor.mediaAttachment!.fileName,
+                            subtitle: `Gate Media • ${visitor.name} (${visitor.flat})`,
+                            storageProvider: visitor.mediaAttachment!.storageProvider,
+                            bucket: visitor.mediaAttachment!.bucket,
+                            storagePath: visitor.mediaAttachment!.storagePath,
+                            fileUrl: visitor.mediaAttachment!.fileUrl,
+                            mimeType: visitor.mediaAttachment!.mimeType,
+                          })
+                        }
+                      >
+                        <Camera className="w-3.5 h-3.5 mr-1" />
+                        Pass / Slip
+                      </Button>
+                    )}
                     {visitor.status === "checked-in" && interactiveEnabled && (
                       <Button
                         size="sm"
@@ -247,9 +295,20 @@ const VisitorManagement = () => {
                 <Input value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value)} placeholder="KA-01-..." />
               </div>
             </div>
+            <FileUploadField
+              label="Delivery Slip / Visitor Pass Photo (optional)"
+              value={mediaFile}
+              onChange={setMediaFile}
+              accept=".jpg,.jpeg,.png,.webp"
+              capture="environment"
+              hint="Capture or drop delivery slip / visitor pass (isolated visitor-media bucket · max 5 MB)"
+              disabled={uploadingMedia}
+            />
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setShowAddDialog(false)}>Cancel</Button>
-              <Button type="submit">Log Check-In</Button>
+              <Button type="submit" disabled={uploadingMedia}>
+                {uploadingMedia ? "Uploading..." : "Log Check-In"}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -269,10 +328,35 @@ const VisitorManagement = () => {
               <p><strong>Vehicle:</strong> {detailVisitor.vehicleNo ?? "None"}</p>
               <p><strong>Check-In:</strong> {detailVisitor.timeIn}</p>
               <p><strong>Check-Out:</strong> {detailVisitor.timeOut ?? "Still inside"}</p>
+              {detailVisitor.mediaAttachment && (
+                <div className="pt-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setPreviewFile({
+                        fileName: detailVisitor.mediaAttachment!.fileName,
+                        subtitle: `Gate Media • ${detailVisitor.name} (${detailVisitor.flat})`,
+                        storageProvider: detailVisitor.mediaAttachment!.storageProvider,
+                        bucket: detailVisitor.mediaAttachment!.bucket,
+                        storagePath: detailVisitor.mediaAttachment!.storagePath,
+                        fileUrl: detailVisitor.mediaAttachment!.fileUrl,
+                        mimeType: detailVisitor.mediaAttachment!.mimeType,
+                      })
+                    }
+                  >
+                    <Eye className="w-4 h-4 mr-1.5" />
+                    Preview Pass / Delivery Slip
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </DialogContent>
       </Dialog>
+
+      <FilePreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />
 
       <PremiumModal open={showPremiumModal} onOpenChange={setShowPremiumModal} />
     </div>

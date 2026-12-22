@@ -45,9 +45,20 @@ import {
   UserCheck,
   Video,
   Check,
+  Eye,
 } from "lucide-react";
 import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
+import { BulkCsvImportCard } from "@/components/BulkCsvImportCard";
+import { SecretaryAnalyticsSection } from "@/components/DashboardCharts";
+import {
+  DashboardAlertBanner,
+  DashboardFilters,
+  GlobalFilterBar,
+  KpiSummaryStrip,
+  QuickActionsDock,
+} from "@/components/DashboardEnhancements";
+import { FilePreviewDialog, PreviewableFile } from "@/components/FilePreviewDialog";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony, ColonyConfig } from "@/context/ColonyContext";
 import { ROLE_META, isCommitteeRole } from "@/lib/permissions";
@@ -62,6 +73,13 @@ const SecretaryDashboard = () => {
   const [offlineMethod, setOfflineMethod] = useState("Cash");
   const [offlineRef, setOfflineRef] = useState("");
   const [auditSearch, setAuditSearch] = useState("");
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
+  const [filters, setFilters] = useState<DashboardFilters>({
+    timeframe: "6m",
+    customMonth: new Date().toISOString().slice(0, 7),
+    wing: "all",
+    category: "all",
+  });
   const navigate = useNavigate();
   const { toast } = useToast();
 
@@ -73,12 +91,14 @@ const SecretaryDashboard = () => {
     residents,
     pendingRegistrations,
     invoices,
+    offlinePaymentProofs,
     expenses,
     ledgerTransactions,
     complaints,
     auditLogs,
     generateMonthlyInvoices,
     reconcileOfflinePayment,
+    reviewOfflinePaymentProof,
     reviewExpense,
     approveRegistration,
     rejectRegistration,
@@ -121,6 +141,7 @@ const SecretaryDashboard = () => {
   const totalIncome = ledgerTransactions.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
   const totalExpense = ledgerTransactions.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
   const pendingExpensesCount = expenses.filter((e) => e.status === "pending").length;
+  const pendingProofsCount = offlinePaymentProofs.filter((p) => p.status === "pending").length;
   const openComplaintsCount = complaints.filter((c) => c.status !== "resolved").length;
   const unpaidInvoices = invoices.filter((i) => i.status !== "paid");
 
@@ -248,6 +269,14 @@ const SecretaryDashboard = () => {
           </CardContent>
         </Card>
 
+        <DashboardAlertBanner mode="secretary" />
+
+        <GlobalFilterBar filters={filters} onChange={setFilters} />
+
+        <QuickActionsDock />
+
+        <KpiSummaryStrip filters={filters} />
+
         {/* Quick Stats */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
           <Card>
@@ -294,9 +323,9 @@ const SecretaryDashboard = () => {
             {showBillingTab && (
               <TabsTrigger value="billing">
                 Billing & Approvals
-                {(pendingExpensesCount > 0 || unpaidInvoices.length > 0) && (
+                {(pendingExpensesCount > 0 || unpaidInvoices.length > 0 || pendingProofsCount > 0) && (
                   <Badge variant="secondary" className="ml-2 text-xs">
-                    {pendingExpensesCount + unpaidInvoices.length}
+                    {pendingExpensesCount + unpaidInvoices.length + pendingProofsCount}
                   </Badge>
                 )}
               </TabsTrigger>
@@ -310,6 +339,7 @@ const SecretaryDashboard = () => {
               </TabsTrigger>
             )}
             {showConfigTab && <TabsTrigger value="config">Colony Config</TabsTrigger>}
+            <TabsTrigger value="analytics">Analytics</TabsTrigger>
             <TabsTrigger value="audit">Audit Log</TabsTrigger>
           </TabsList>
 
@@ -380,13 +410,98 @@ const SecretaryDashboard = () => {
               </CardContent>
             </Card>
 
+            {/* Bulk CSV Invoice Import */}
+            {can("generate_invoices") && <BulkCsvImportCard mode="invoices" />}
+
             {/* Offline Payment Reconciliation */}
             <Card>
               <CardHeader>
                 <CardTitle>Offline Payment Reconciliation</CardTitle>
-                <CardDescription>Mark pending/overdue invoices paid via Cash, Cheque, or direct UPI transfer</CardDescription>
+                <CardDescription>Verify resident-uploaded UPI/bank proofs or record cash/cheque payments</CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-6">
+                {offlinePaymentProofs.filter((p) => p.status === "pending").length > 0 && (
+                  <div className="space-y-3">
+                    <p className="text-sm font-semibold text-foreground">
+                      Resident-Submitted Payment Proofs ({offlinePaymentProofs.filter((p) => p.status === "pending").length} pending)
+                    </p>
+                    {offlinePaymentProofs
+                      .filter((p) => p.status === "pending")
+                      .map((proof) => (
+                        <div
+                          key={proof.id}
+                          className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-lg border border-primary/20 bg-primary/5"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="font-semibold text-foreground">
+                                {proof.flatNo} • {proof.residentName}
+                              </p>
+                              <Badge variant="secondary">{proof.method}</Badge>
+                              <Badge variant="outline">{proof.month}</Badge>
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1">
+                              Ref: <strong>{proof.referenceNo}</strong> • Submitted {proof.submittedAt}
+                              {proof.notes ? ` • "${proof.notes}"` : ""}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-foreground mr-2">₹{proof.amount.toLocaleString()}</span>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setPreviewFile({
+                                  fileName: proof.proofAttachment.fileName,
+                                  subtitle: `${proof.flatNo} (${proof.month}) • ${proof.method} Ref: ${proof.referenceNo}`,
+                                  storageProvider: proof.proofAttachment.storageProvider,
+                                  bucket: proof.proofAttachment.bucket,
+                                  storagePath: proof.proofAttachment.storagePath,
+                                  fileUrl: proof.proofAttachment.fileUrl,
+                                  mimeType: proof.proofAttachment.mimeType,
+                                })
+                              }
+                            >
+                              <Eye className="w-3.5 h-3.5 mr-1" />
+                              Preview Proof
+                            </Button>
+                            {can("reconcile_payments") && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  onClick={() => {
+                                    reviewOfflinePaymentProof(proof.id, "verified");
+                                    toast({
+                                      title: "Payment Proof Verified",
+                                      description: `Marked ${proof.flatNo} (${proof.month}) as paid and posted to ledger.`,
+                                    });
+                                  }}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                                  Verify & Mark Paid
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    reviewOfflinePaymentProof(proof.id, "rejected");
+                                    toast({
+                                      title: "Payment Proof Rejected",
+                                      description: `Rejected proof for ${proof.flatNo}.`,
+                                    });
+                                  }}
+                                >
+                                  <XCircle className="w-3.5 h-3.5 mr-1" />
+                                  Reject
+                                </Button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
                 {unpaidInvoices.length === 0 ? (
                   <p className="text-sm text-muted-foreground">All invoices are currently settled.</p>
                 ) : (
@@ -478,22 +593,42 @@ const SecretaryDashboard = () => {
                           {exp.approvedBy ? ` • Reviewed by ${exp.approvedBy}` : ""}
                         </span>
                         {exp.receiptName && (
-                          <button
-                            type="button"
-                            className="text-primary underline inline-flex items-center gap-1"
-                            onClick={() =>
-                              downloadStoredFile({
-                                fileName: exp.receiptName!,
-                                storageProvider: exp.receiptStorageProvider,
-                                bucket: "expense-receipts",
-                                storagePath: exp.receiptStoragePath,
-                                fileUrl: exp.receiptUrl,
-                              })
-                            }
-                          >
-                            <Download className="w-3 h-3" />
-                            Receipt: {exp.receiptName}
-                          </button>
+                          <span className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              className="text-primary underline inline-flex items-center gap-1"
+                              onClick={() =>
+                                setPreviewFile({
+                                  fileName: exp.receiptName!,
+                                  subtitle: `Expense Receipt • ${exp.title} (₹${exp.amount.toLocaleString()})`,
+                                  storageProvider: exp.receiptStorageProvider,
+                                  bucket: "expense-receipts",
+                                  storagePath: exp.receiptStoragePath,
+                                  fileUrl: exp.receiptUrl,
+                                  mimeType: exp.receiptMimeType,
+                                })
+                              }
+                            >
+                              <Eye className="w-3 h-3" />
+                              Preview Receipt
+                            </button>
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                              onClick={() =>
+                                downloadStoredFile({
+                                  fileName: exp.receiptName!,
+                                  storageProvider: exp.receiptStorageProvider,
+                                  bucket: "expense-receipts",
+                                  storagePath: exp.receiptStoragePath,
+                                  fileUrl: exp.receiptUrl,
+                                })
+                              }
+                            >
+                              <Download className="w-3 h-3" />
+                              {exp.receiptName}
+                            </button>
+                          </span>
                         )}
                       </p>
                     </div>
@@ -603,6 +738,8 @@ const SecretaryDashboard = () => {
                 )}
               </CardContent>
             </Card>
+
+            {can("manage_residents") && <BulkCsvImportCard mode="residents" />}
           </TabsContent>
 
           {/* 4. Colony Configuration */}
@@ -847,7 +984,12 @@ const SecretaryDashboard = () => {
             </form>
           </TabsContent>
 
-          {/* 5. Audit Log */}
+        {/* 5. Committee Analytics */}
+          <TabsContent value="analytics" className="space-y-6">
+            <SecretaryAnalyticsSection filters={filters} />
+          </TabsContent>
+
+          {/* 6. Audit Log */}
           <TabsContent value="audit">
             <Card>
               <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-4">
@@ -947,6 +1089,8 @@ const SecretaryDashboard = () => {
           </form>
         </DialogContent>
       </Dialog>
+
+      <FilePreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />
 
       <PremiumModal open={showPremiumModal} onOpenChange={setShowPremiumModal} />
     </div>
