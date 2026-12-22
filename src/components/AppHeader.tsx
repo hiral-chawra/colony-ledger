@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Building2, Crown, LogOut, RotateCcw, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useColony } from "@/context/ColonyContext";
 import { ROLE_META, UserRole } from "@/lib/permissions";
 import { useToast } from "@/hooks/use-toast";
+import { Textarea } from "@/components/ui/textarea";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { supabase } from "@/lib/supabase";
 
 interface AppHeaderProps {
   title: string;
@@ -28,6 +31,52 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const navigate = useNavigate();
   const { toast } = useToast();
   const { currentUser, isPremium, colonyConfig, switchRole, togglePremiumPlan, clearWorkspaceData } = useColony();
+  const [exitDialogOpen, setExitDialogOpen] = useState(false);
+  const [exitReason, setExitReason] = useState("");
+  const [exitPending, setExitPending] = useState(false);
+  const [exitBusy, setExitBusy] = useState(false);
+
+  useEffect(() => {
+    if (currentUser.role !== "resident") return;
+    let mounted = true;
+    void (async () => {
+      const { data: userResult } = await supabase.auth.getUser();
+      if (!userResult.user) return;
+      const { data } = await supabase.from("account_exit_requests").select("id")
+        .eq("user_id", userResult.user.id).eq("status", "pending").limit(1);
+      if (mounted) setExitPending(Boolean(data?.length));
+    })();
+    return () => { mounted = false; };
+  }, [currentUser.role, currentUser.email]);
+
+  useEffect(() => {
+    if (currentUser.role !== "resident") return;
+    let mounted = true;
+    const checkMembership = async () => {
+      const { data: userResult } = await supabase.auth.getUser();
+      if (!userResult.user) return;
+      const { data } = await supabase.from("colony_members").select("status")
+        .eq("user_id", userResult.user.id).limit(1).maybeSingle();
+      if (mounted && data?.status === "suspended") navigate("/pending-approval", { replace: true });
+    };
+    void checkMembership();
+    const timer = window.setInterval(() => void checkMembership(), 15000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [currentUser.role, currentUser.email, navigate]);
+
+  const submitExitRequest = async () => {
+    setExitBusy(true);
+    const { error } = await supabase.rpc("submit_account_exit_request", { p_reason: exitReason.trim() });
+    setExitBusy(false);
+    if (error) {
+      toast({ title: "Could not submit exit request", description: error.message, variant: "destructive" });
+      return;
+    }
+    setExitPending(true);
+    setExitDialogOpen(false);
+    setExitReason("");
+    toast({ title: "Exit request sent", description: "The Society Committee secretary will review it." });
+  };
 
   const handleRoleChange = (role: UserRole) => {
     switchRole(role);
@@ -57,6 +106,9 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
+            {currentUser.role === "resident" && <Button size="sm" variant="outline" className="h-8 text-xs" disabled={exitPending} onClick={() => setExitDialogOpen(true)}>
+              {exitPending ? "Exit request pending" : "Request account closure"}
+            </Button>}
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-primary hidden sm:block" />
               <Select value={currentUser.role} onValueChange={(v) => handleRoleChange(v as UserRole)}>
@@ -110,7 +162,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               variant="ghost"
               size="sm"
               className="h-8 px-2 text-xs text-muted-foreground"
-              onClick={() => navigate("/login")}
+              onClick={() => {
+                void supabase.auth.signOut();
+                navigate("/login");
+              }}
               title="Sign Out"
             >
               <LogOut className="w-3.5 h-3.5" />
@@ -138,6 +193,19 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           {rightSlot && <div className="flex flex-wrap items-center gap-2">{rightSlot}</div>}
         </div>
       </div>
+      <Dialog open={exitDialogOpen} onOpenChange={setExitDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Request account closure</DialogTitle>
+            <DialogDescription>The secretary will review this request. If approved, your colony access will be suspended and the flat will show as awaiting a new owner. Historical invoices and payments stay in the colony records.</DialogDescription>
+          </DialogHeader>
+          <Textarea value={exitReason} onChange={(event) => setExitReason(event.target.value)} placeholder="Optional note for the secretary" />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setExitDialogOpen(false)}>Cancel</Button>
+            <Button onClick={() => void submitExitRequest()} disabled={exitBusy}>{exitBusy ? "Sending…" : "Send request"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </header>
   );
 };
