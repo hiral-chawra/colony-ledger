@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/table";
 import { Calculator, Download, FileText, TrendingDown, TrendingUp, AlertCircle, CheckCircle2 } from "lucide-react";
 import { AppHeader } from "@/components/AppHeader";
+import { DashboardCharts, ExpenseCategoryPoint, MonthlySummaryPoint } from "@/components/DashboardCharts";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
 import { downloadCsv } from "@/lib/downloads";
@@ -50,6 +51,34 @@ const Reports = () => {
   }, [invoices, ledgerTransactions, currentMonthLabel]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(availableMonths[0] ?? currentMonthLabel);
+
+  const monthlyChartData: MonthlySummaryPoint[] = useMemo(() => {
+    return availableMonths.slice(-12).map((m) => {
+      const mInvoices = invoices.filter((inv) => inv.month === m);
+      const billed = mInvoices.reduce((s, inv) => s + inv.amount, 0);
+      const collected = mInvoices
+        .filter((inv) => inv.status === "paid")
+        .reduce((s, inv) => s + inv.amount, 0);
+      const exp = ledgerTransactions
+        .filter((t) => t.type === "expense" && toMonthLabel(t.date) === m)
+        .reduce((s, t) => s + t.amount, 0);
+      return { month: m, billed, collected, expenses: exp };
+    });
+  }, [availableMonths, invoices, ledgerTransactions]);
+
+  const expenseBreakdownData: ExpenseCategoryPoint[] = useMemo(() => {
+    const totals = ledgerTransactions
+      .filter((t) => t.type === "expense" && toMonthLabel(t.date) === selectedMonth)
+      .reduce<Record<string, number>>((acc, t) => {
+        const cat = t.category || "other";
+        acc[cat] = (acc[cat] ?? 0) + t.amount;
+        return acc;
+      }, {});
+    return Object.entries(totals).map(([category, amount]) => ({
+      category: category.charAt(0).toUpperCase() + category.slice(1),
+      amount,
+    }));
+  }, [ledgerTransactions, selectedMonth]);
 
   if (currentUser.role === "guard") {
     return <GuardRestricted areaName="financial reports and monthly accounts" />;
@@ -246,6 +275,11 @@ const Reports = () => {
                 </div>
               </CardContent>
             </Card>
+
+            <DashboardCharts
+              monthlyData={monthlyChartData}
+              expenseBreakdown={expenseBreakdownData}
+            />
 
             {/* Flat-by-Flat Maintenance Tally + Category Expenses */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

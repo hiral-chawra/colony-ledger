@@ -17,24 +17,37 @@ import {
 import { Crown, FileText, FolderOpen, Download, Eye, Upload, FolderPlus } from "lucide-react";
 import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
-import { useColony, VaultDocument } from "@/context/ColonyContext";
+import { FileUploadField } from "@/components/FileUploadField";
+import { FilePreviewDialog, PreviewableFile } from "@/components/FilePreviewDialog";
+import { DocumentCategory, useColony, VaultDocument } from "@/context/ColonyContext";
 import { downloadFile } from "@/lib/downloads";
-import { downloadStoredFile, resolveDownloadUrl, uploadColonyFile } from "@/lib/storage";
+import { downloadStoredFile, uploadColonyFile } from "@/lib/storage";
 import { useToast } from "@/hooks/use-toast";
+
+const DOCUMENT_CATEGORIES: DocumentCategory[] = [
+  "AGM Minutes",
+  "Bylaws",
+  "Circular",
+  "Audit Report",
+  "Contract",
+  "Other",
+];
 
 const DocumentVault = () => {
   const [showPremiumModal, setShowPremiumModal] = useState(false);
   const [showFolderDialog, setShowFolderDialog] = useState(false);
   const [showUploadDialog, setShowUploadDialog] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<VaultDocument | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<PreviewableFile | null>(null);
   const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
 
   const [newFolderName, setNewFolderName] = useState("");
   const [uploadFolderId, setUploadFolderId] = useState<string>("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [docName, setDocName] = useState("");
   const [docSize, setDocSize] = useState("1.2 MB");
+  const [docCategory, setDocCategory] = useState<DocumentCategory>("Circular");
+  const [docPublishDate, setDocPublishDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [docSummary, setDocSummary] = useState("");
   const [uploading, setUploading] = useState(false);
 
@@ -67,7 +80,7 @@ const DocumentVault = () => {
 
     setUploading(true);
     try {
-      let storageMeta: Pick<VaultDocument, "storageProvider" | "storagePath" | "fileUrl" | "mimeType"> = {};
+      let storageMeta: Pick<VaultDocument, "storageProvider" | "storagePath" | "fileUrl" | "mimeType" | "sizeBytes"> = {};
       if (selectedFile) {
         const stored = await uploadColonyFile(selectedFile, "colony-documents", targetFolder.name);
         storageMeta = {
@@ -75,12 +88,15 @@ const DocumentVault = () => {
           storagePath: stored.storagePath,
           fileUrl: stored.fileUrl,
           mimeType: stored.mimeType,
+          sizeBytes: stored.sizeBytes,
         };
       }
 
       addDocumentToFolder(targetFolder.id, {
         name: docName.trim(),
         size: docSize,
+        category: docCategory,
+        publishDate: docPublishDate,
         summary: docSummary.trim() || "Uploaded colony document",
         ...storageMeta,
       });
@@ -106,15 +122,17 @@ const DocumentVault = () => {
     }
   };
 
-  const handleOpenPreview = async (doc: VaultDocument) => {
-    setPreviewDoc(doc);
-    const resolved = await resolveDownloadUrl({
+  const handleOpenPreview = (doc: VaultDocument) => {
+    setPreviewFile({
+      fileName: doc.name,
+      subtitle: `${doc.category ?? "Document"} • ${doc.size} • Published ${doc.publishDate ?? doc.date} by ${doc.uploadedBy}`,
+      summary: doc.summary,
       storageProvider: doc.storageProvider,
       bucket: "colony-documents",
       storagePath: doc.storagePath,
       fileUrl: doc.fileUrl,
+      mimeType: doc.mimeType,
     });
-    setPreviewUrl(resolved);
   };
 
   const handleDownloadDoc = async (doc: VaultDocument) => {
@@ -179,12 +197,27 @@ const DocumentVault = () => {
 
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <h2 className="text-2xl font-bold">Document Folders</h2>
-          <Input
-            placeholder="Search documents..."
-            className="w-64"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
+              <SelectTrigger className="w-44">
+                <SelectValue placeholder="All Categories" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Categories</SelectItem>
+                {DOCUMENT_CATEGORIES.map((cat) => (
+                  <SelectItem key={cat} value={cat}>
+                    {cat}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              placeholder="Search documents..."
+              className="w-64"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
 
         {documentFolders.length === 0 ? (
@@ -196,9 +229,11 @@ const DocumentVault = () => {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             {documentFolders.map((folder) => {
-              const docs = folder.documents.filter(
-                (d) => !search.trim() || d.name.toLowerCase().includes(search.toLowerCase()),
-              );
+              const docs = folder.documents.filter((d) => {
+                const matchesSearch = !search.trim() || d.name.toLowerCase().includes(search.toLowerCase());
+                const matchesCategory = categoryFilter === "all" || (d.category ?? "Other") === categoryFilter;
+                return matchesSearch && matchesCategory;
+              });
               return (
                 <Card key={folder.id} className="hover:shadow-lg transition-all">
                   <CardHeader>
@@ -227,6 +262,11 @@ const DocumentVault = () => {
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-2">
                                   <p className="font-medium text-sm truncate">{doc.name}</p>
+                                  {doc.category && (
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      {doc.category}
+                                    </Badge>
+                                  )}
                                   {doc.storageProvider && (
                                     <Badge variant="outline" className="text-[10px]">
                                       {doc.storageProvider === "supabase" ? "Cloud" : "Local"}
@@ -234,7 +274,7 @@ const DocumentVault = () => {
                                   )}
                                 </div>
                                 <p className="text-xs text-muted-foreground">
-                                  {doc.size} • {doc.date} • {doc.uploadedBy}
+                                  {doc.size} • {doc.publishDate ?? doc.date} • {doc.uploadedBy}
                                 </p>
                               </div>
                             </div>
@@ -308,20 +348,45 @@ const DocumentVault = () => {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1.5">
-              <Label>Choose File</Label>
-              <Input
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.csv,.txt"
-                onChange={(e) => {
-                  const file = e.target.files?.[0] ?? null;
-                  setSelectedFile(file);
-                  if (file) {
-                    setDocName(file.name);
-                    setDocSize(`${Math.max(1, Math.round(file.size / 1024))} KB`);
-                  }
-                }}
-              />
+            <FileUploadField
+              label="Document File"
+              value={selectedFile}
+              onChange={(file) => {
+                setSelectedFile(file);
+                if (file) {
+                  setDocName(file.name);
+                  setDocSize(`${Math.max(1, Math.round(file.size / 1024))} KB`);
+                }
+              }}
+              accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.csv,.txt"
+              hint="Drag and drop AGM minutes, bylaws, circulars, or audits (max 5 MB)"
+              disabled={uploading}
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Category Tag</Label>
+                <Select value={docCategory} onValueChange={(v) => setDocCategory(v as DocumentCategory)}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DOCUMENT_CATEGORIES.map((cat) => (
+                      <SelectItem key={cat} value={cat}>
+                        {cat}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Publish Date</Label>
+                <Input
+                  type="date"
+                  value={docPublishDate}
+                  onChange={(e) => setDocPublishDate(e.target.value)}
+                  required
+                />
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label>Document Title / Filename</Label>
@@ -339,41 +404,7 @@ const DocumentVault = () => {
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={previewDoc !== null}
-        onOpenChange={(o) => {
-          if (!o) {
-            setPreviewDoc(null);
-            setPreviewUrl(null);
-          }
-        }}
-      >
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{previewDoc?.name}</DialogTitle>
-            <DialogDescription>
-              {previewDoc?.size} • Uploaded {previewDoc?.date} by {previewDoc?.uploadedBy}
-            </DialogDescription>
-          </DialogHeader>
-          {previewDoc && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-lg bg-muted/40 border border-border text-sm">
-                {previewDoc.summary}
-              </div>
-              {previewUrl && previewDoc.mimeType?.startsWith("image/") && (
-                <img src={previewUrl} alt={previewDoc.name} className="max-h-80 rounded-lg border border-border mx-auto" />
-              )}
-              {previewUrl && previewDoc.mimeType === "application/pdf" && (
-                <iframe src={previewUrl} title={previewDoc.name} className="w-full h-80 rounded-lg border border-border" />
-              )}
-              <Button className="w-full" onClick={() => handleDownloadDoc(previewDoc)}>
-                <Download className="w-4 h-4 mr-2" />
-                Download Document
-              </Button>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <FilePreviewDialog file={previewFile} onClose={() => setPreviewFile(null)} />
 
       <PremiumModal open={showPremiumModal} onOpenChange={setShowPremiumModal} />
     </div>

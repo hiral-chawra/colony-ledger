@@ -1,7 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState } from "react";
 import { hasPermission, normalizeRole, Permission, ROLE_META, UserRole } from "@/lib/permissions";
-import { fetchPaidMaintenanceInvoicesFromSupabase, RazorpaySuccessPayload } from "@/lib/razorpay";
-import { supabase } from "@/lib/supabase";
+import { RazorpaySuccessPayload } from "@/lib/razorpay";
+import { StorageBucket, StoredAttachment } from "@/lib/storage";
 
 export interface CurrentUser {
   name: string;
@@ -109,6 +109,24 @@ export interface ExpenseRequest {
   receiptStorageProvider?: "supabase" | "local";
   receiptStoragePath?: string;
   receiptUrl?: string;
+  receiptMimeType?: string;
+  receiptSizeBytes?: number;
+}
+
+export interface OfflinePaymentProof {
+  id: number;
+  invoiceId: number;
+  flatNo: string;
+  residentName: string;
+  month: string;
+  amount: number;
+  method: string;
+  referenceNo: string;
+  notes?: string;
+  submittedAt: string;
+  status: "pending" | "verified" | "rejected";
+  reviewedBy?: string;
+  proofAttachment: StoredAttachment;
 }
 
 export interface LedgerTransaction {
@@ -141,6 +159,7 @@ export interface Complaint {
   assignedTo?: string;
   anonymous?: boolean;
   submittedBy: string;
+  attachment?: StoredAttachment;
 }
 
 export interface DonationCampaign {
@@ -179,6 +198,7 @@ export interface VisitorEntry {
   timeIn: string;
   timeOut?: string;
   status: "checked-in" | "checked-out";
+  mediaAttachment?: StoredAttachment;
 }
 
 export interface ColonyEvent {
@@ -205,13 +225,24 @@ export interface ColonyMeeting {
   minutesSummary?: string;
 }
 
+export type DocumentCategory =
+  | "AGM Minutes"
+  | "Bylaws"
+  | "Circular"
+  | "Audit Report"
+  | "Contract"
+  | "Other";
+
 export interface VaultDocument {
   id: number;
   name: string;
   size: string;
+  sizeBytes?: number;
   date: string;
   uploadedBy: string;
   summary: string;
+  category?: DocumentCategory;
+  publishDate?: string;
   storageProvider?: "supabase" | "local";
   storagePath?: string;
   fileUrl?: string;
@@ -224,6 +255,15 @@ export interface DocumentFolder {
   documents: VaultDocument[];
 }
 
+export interface FileAuditMetadata {
+  bucket: StorageBucket;
+  object_path: string;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  uploaded_by: string;
+}
+
 export interface AuditLogEntry {
   id: number;
   timestamp: string;
@@ -232,6 +272,7 @@ export interface AuditLogEntry {
   action: string;
   target: string;
   details: string;
+  fileMetadata?: FileAuditMetadata;
 }
 
 interface ColonyState {
@@ -242,6 +283,7 @@ interface ColonyState {
   pendingRegistrations: PendingRegistration[];
   invoices: Invoice[];
   payments: PaymentRecord[];
+  offlinePaymentProofs: OfflinePaymentProof[];
   expenses: ExpenseRequest[];
   ledgerTransactions: LedgerTransaction[];
   announcements: Announcement[];
@@ -299,6 +341,7 @@ const DEFAULT_STATE: ColonyState = {
   pendingRegistrations: [],
   invoices: [],
   payments: [],
+  offlinePaymentProofs: [],
   expenses: [],
   ledgerTransactions: [],
   announcements: [],
@@ -329,18 +372,25 @@ interface ColonyContextValue extends ColonyState {
 
   // Billing, Invoices, Payments, Expenses
   generateMonthlyInvoices: (monthLabel: string) => number;
+  importInvoices: (
+    rows: {
+      flatNo: string;
+      month: string;
+      amount: number;
+      dueDate?: string;
+      status?: "paid" | "pending" | "overdue";
+    }[],
+  ) => number;
   payInvoice: (invoiceId: number, method: string, razorpayMeta?: RazorpaySuccessPayload) => PaymentRecord | null;
-  syncVerifiedInvoicePayment: (input: {
+  reconcileOfflinePayment: (invoiceId: number, method: string, referenceNo: string) => void;
+  submitOfflinePaymentProof: (input: {
     invoiceId: number;
     method: string;
-    razorpayOrderId: string;
-    razorpayPaymentId: string;
-    razorpaySignature?: string;
-    paidAt?: string;
-    flatNo?: string;
-    month?: string;
+    referenceNo: string;
+    notes?: string;
+    proofAttachment: StoredAttachment;
   }) => void;
-  reconcileOfflinePayment: (invoiceId: number, method: string, referenceNo: string) => void;
+  reviewOfflinePaymentProof: (proofId: number, decision: "verified" | "rejected") => void;
   submitExpense: (expense: {
     title: string;
     amount: number;
@@ -350,12 +400,20 @@ interface ColonyContextValue extends ColonyState {
     receiptStorageProvider?: "supabase" | "local";
     receiptStoragePath?: string;
     receiptUrl?: string;
+    receiptMimeType?: string;
+    receiptSizeBytes?: number;
   }) => void;
   reviewExpense: (expenseId: number, decision: "approved" | "rejected") => void;
 
   // Community & Operations
   addAnnouncement: (input: Omit<Announcement, "id" | "date">) => void;
-  addComplaint: (input: { title: string; description: string; priority: "low" | "medium" | "high"; anonymous: boolean }) => void;
+  addComplaint: (input: {
+    title: string;
+    description: string;
+    priority: "low" | "medium" | "high";
+    anonymous: boolean;
+    attachment?: StoredAttachment;
+  }) => void;
   updateComplaint: (id: number, updates: Partial<Pick<Complaint, "status" | "assignedTo" | "priority">>) => void;
   addDonationCampaign: (campaign: Omit<DonationCampaign, "id" | "raised" | "donors">) => void;
   donateToCampaign: (campaignId: number, amount: number, method: string, razorpayMeta?: RazorpaySuccessPayload) => void;
@@ -380,91 +438,6 @@ const ColonyContext = createContext<ColonyContextValue | null>(null);
 
 function nextId(items: { id: number }[]): number {
   return items.length ? Math.max(...items.map((i) => i.id)) + 1 : 1;
-}
-
-function appendAudit(
-  prev: ColonyState,
-  action: string,
-  target: string,
-  details: string,
-  actorOverride?: CurrentUser,
-): AuditLogEntry[] {
-  const actor = actorOverride ?? prev.currentUser;
-  const entry: AuditLogEntry = {
-    id: nextId(prev.auditLogs),
-    timestamp: nowTimestamp(),
-    actorName: actor.name || ROLE_META[actor.role].shortLabel,
-    actorRole: actor.role,
-    action,
-    target,
-    details,
-  };
-  return [entry, ...prev.auditLogs];
-}
-
-function recordPaymentEffects(
-  prev: ColonyState,
-  invoice: Invoice,
-  method: string,
-  referenceNo: string,
-  actionLabel: string,
-  razorpayMeta?: {
-    razorpay_order_id?: string;
-    razorpay_payment_id?: string;
-    razorpay_signature?: string;
-  },
-  paidDateOverride?: string,
-): { nextState: ColonyState; payment: PaymentRecord } {
-  const paidDate = paidDateOverride ? paidDateOverride.slice(0, 10) : todayIso();
-  const payment: PaymentRecord = {
-    id: nextId(prev.payments),
-    invoiceId: invoice.id,
-    flatNo: invoice.flatNo,
-    date: paidDate,
-    month: invoice.month,
-    amount: invoice.amount,
-    method,
-    referenceNo,
-    razorpayOrderId: razorpayMeta?.razorpay_order_id,
-    razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
-    verified: true,
-  };
-  const ledgerEntry: LedgerTransaction = {
-    id: nextId(prev.ledgerTransactions),
-    date: paidDate,
-    type: "income",
-    description: `Maintenance - ${invoice.flatNo} (${invoice.month})`,
-    amount: invoice.amount,
-    category: "maintenance",
-    verified: true,
-  };
-  const nextState: ColonyState = {
-    ...prev,
-    invoices: prev.invoices.map((inv) =>
-      inv.id === invoice.id
-        ? {
-            ...inv,
-            status: "paid",
-            paidDate,
-            paymentMethod: method,
-            referenceNo,
-            razorpayOrderId: razorpayMeta?.razorpay_order_id,
-            razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
-            razorpaySignature: razorpayMeta?.razorpay_signature,
-          }
-        : inv,
-    ),
-    payments: [payment, ...prev.payments],
-    ledgerTransactions: [ledgerEntry, ...prev.ledgerTransactions],
-    residents: prev.residents.map((r) => (r.flatNo === invoice.flatNo ? { ...r, status: "paid" } : r)),
-    auditLogs: appendAudit(
-      prev,
-      actionLabel,
-      `${invoice.flatNo} - ${invoice.month}`,
-      `₹${invoice.amount.toLocaleString()} via ${method} (${referenceNo})`,
-    ),
-  };
-  return { nextState, payment };
 }
 
 export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -500,6 +473,28 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       // Ignore storage quota errors
     }
   }, [state]);
+
+  const appendAudit = (
+    prev: ColonyState,
+    action: string,
+    target: string,
+    details: string,
+    actorOverride?: CurrentUser,
+    fileMetadata?: FileAuditMetadata,
+  ): AuditLogEntry[] => {
+    const actor = actorOverride ?? prev.currentUser;
+    const entry: AuditLogEntry = {
+      id: nextId(prev.auditLogs),
+      timestamp: nowTimestamp(),
+      actorName: actor.name || ROLE_META[actor.role].shortLabel,
+      actorRole: actor.role,
+      action,
+      target,
+      details,
+      ...(fileMetadata ? { fileMetadata } : {}),
+    };
+    return [entry, ...prev.auditLogs];
+  };
 
   const can = (permission: Permission) => hasPermission(state.currentUser.role, permission);
 
@@ -684,14 +679,114 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return createdCount;
   };
 
+  const importInvoices = (
+    rows: {
+      flatNo: string;
+      month: string;
+      amount: number;
+      dueDate?: string;
+      status?: "paid" | "pending" | "overdue";
+    }[],
+  ): number => {
+    let createdCount = 0;
+    setState((prev) => {
+      let maxId = nextId(prev.invoices);
+      const defaultDue = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-${String(prev.colonyConfig.dueDay).padStart(2, "0")}`;
+      const newInvoices: Invoice[] = [];
+
+      for (const row of rows) {
+        const flat = row.flatNo.trim().toUpperCase();
+        const month = row.month.trim();
+        if (!flat || !month || row.amount <= 0) continue;
+        const exists =
+          prev.invoices.some((inv) => inv.flatNo === flat && inv.month === month) ||
+          newInvoices.some((inv) => inv.flatNo === flat && inv.month === month);
+        if (exists) continue;
+
+        const resident = prev.residents.find((r) => r.flatNo === flat);
+        newInvoices.push({
+          id: maxId++,
+          flatNo: flat,
+          residentName: resident?.name ?? `Resident (${flat})`,
+          month,
+          amount: row.amount,
+          dueDate: row.dueDate || defaultDue,
+          status: row.status ?? "pending",
+          breakdown: [{ item: "Maintenance Fee (CSV Import)", amount: row.amount }],
+        });
+      }
+
+      createdCount = newInvoices.length;
+      if (createdCount === 0) return prev;
+      return {
+        ...prev,
+        invoices: [...newInvoices, ...prev.invoices],
+        auditLogs: appendAudit(prev, "Imported Invoices (CSV)", `${createdCount} invoices`, `Bulk imported ${createdCount} monthly maintenance invoices`),
+      };
+    });
+    return createdCount;
+  };
+
+  const recordPaymentEffects = (
+    prev: ColonyState,
+    invoice: Invoice,
+    method: string,
+    referenceNo: string,
+    actionLabel: string,
+    razorpayMeta?: RazorpaySuccessPayload,
+  ): { nextState: ColonyState; payment: PaymentRecord } => {
+    const paidDate = todayIso();
+    const payment: PaymentRecord = {
+      id: nextId(prev.payments),
+      invoiceId: invoice.id,
+      flatNo: invoice.flatNo,
+      date: paidDate,
+      month: invoice.month,
+      amount: invoice.amount,
+      method,
+      referenceNo,
+      razorpayOrderId: razorpayMeta?.razorpay_order_id,
+      razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
+      verified: true,
+    };
+    const ledgerEntry: LedgerTransaction = {
+      id: nextId(prev.ledgerTransactions),
+      date: paidDate,
+      type: "income",
+      description: `Maintenance - ${invoice.flatNo} (${invoice.month})`,
+      amount: invoice.amount,
+      category: "maintenance",
+      verified: true,
+    };
+    const nextState: ColonyState = {
+      ...prev,
+      invoices: prev.invoices.map((inv) =>
+        inv.id === invoice.id
+          ? {
+              ...inv,
+              status: "paid",
+              paidDate,
+              paymentMethod: method,
+              referenceNo,
+              razorpayOrderId: razorpayMeta?.razorpay_order_id,
+              razorpayPaymentId: razorpayMeta?.razorpay_payment_id,
+              razorpaySignature: razorpayMeta?.razorpay_signature,
+            }
+          : inv,
+      ),
+      payments: [payment, ...prev.payments],
+      ledgerTransactions: [ledgerEntry, ...prev.ledgerTransactions],
+      residents: prev.residents.map((r) => (r.flatNo === invoice.flatNo ? { ...r, status: "paid" } : r)),
+      auditLogs: appendAudit(prev, actionLabel, `${invoice.flatNo} - ${invoice.month}`, `₹${invoice.amount.toLocaleString()} via ${method} (${referenceNo})`),
+    };
+    return { nextState, payment };
+  };
+
   const payInvoice = (invoiceId: number, method: string, razorpayMeta?: RazorpaySuccessPayload): PaymentRecord | null => {
     let createdPayment: PaymentRecord | null = null;
     setState((prev) => {
       const invoice = prev.invoices.find((i) => i.id === invoiceId);
       if (!invoice || invoice.status === "paid") return prev;
-      if (razorpayMeta?.razorpay_payment_id && prev.payments.some((p) => p.razorpayPaymentId === razorpayMeta.razorpay_payment_id)) {
-        return prev;
-      }
       const ref = razorpayMeta?.razorpay_payment_id ?? `${method.toUpperCase().slice(0, 4)}-${Math.floor(10000000 + Math.random() * 90000000)}`;
       const { nextState, payment } = recordPaymentEffects(prev, invoice, method, ref, "Paid Maintenance Invoice", razorpayMeta);
       createdPayment = payment;
@@ -700,82 +795,104 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return createdPayment;
   };
 
-  const syncVerifiedInvoicePayment = useCallback((input: {
-    invoiceId: number;
-    method: string;
-    razorpayOrderId: string;
-    razorpayPaymentId: string;
-    razorpaySignature?: string;
-    paidAt?: string;
-    flatNo?: string;
-    month?: string;
-  }) => {
-    setState((prev) => {
-      const invoice = prev.invoices.find((inv) => {
-        if (inv.id !== input.invoiceId) return false;
-        if (input.flatNo && inv.flatNo.trim().toUpperCase() !== input.flatNo.trim().toUpperCase()) return false;
-        if (input.month && inv.month.trim() !== input.month.trim()) return false;
-        return true;
-      });
-      if (!invoice || invoice.status === "paid") return prev;
-      if (prev.payments.some((p) => p.razorpayPaymentId === input.razorpayPaymentId)) return prev;
-
-      return recordPaymentEffects(
-        prev,
-        invoice,
-        input.method,
-        input.razorpayPaymentId,
-        "Verified Razorpay Payment",
-        {
-          razorpay_order_id: input.razorpayOrderId,
-          razorpay_payment_id: input.razorpayPaymentId,
-          razorpay_signature: input.razorpaySignature,
-        },
-        input.paidAt,
-      ).nextState;
-    });
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    const reconcileServerPayments = async () => {
-      const serverPaid = await fetchPaidMaintenanceInvoicesFromSupabase();
-      if (!active || serverPaid.length === 0) return;
-
-      for (const row of serverPaid) {
-        if (!row.razorpay_payment_id || !row.razorpay_order_id) continue;
-        syncVerifiedInvoicePayment({
-          invoiceId: Number(row.local_invoice_id),
-          method: row.payment_method || "Online",
-          razorpayOrderId: row.razorpay_order_id,
-          razorpayPaymentId: row.razorpay_payment_id,
-          paidAt: row.paid_at ?? undefined,
-          flatNo: row.flat_no,
-          month: row.month,
-        });
-      }
-    };
-
-    reconcileServerPayments();
-
-    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
-        reconcileServerPayments();
-      }
-    });
-
-    return () => {
-      active = false;
-      authListener.subscription.unsubscribe();
-    };
-  }, [syncVerifiedInvoicePayment]);
-
   const reconcileOfflinePayment = (invoiceId: number, method: string, referenceNo: string) => {
     setState((prev) => {
       const invoice = prev.invoices.find((i) => i.id === invoiceId);
       if (!invoice || invoice.status === "paid") return prev;
       return recordPaymentEffects(prev, invoice, method, referenceNo || `OFF-${Date.now().toString().slice(-6)}`, "Reconciled Offline Payment").nextState;
+    });
+  };
+
+  const submitOfflinePaymentProof = (input: {
+    invoiceId: number;
+    method: string;
+    referenceNo: string;
+    notes?: string;
+    proofAttachment: StoredAttachment;
+  }) => {
+    setState((prev) => {
+      const invoice = prev.invoices.find((i) => i.id === input.invoiceId);
+      if (!invoice || invoice.status === "paid") return prev;
+      const proof: OfflinePaymentProof = {
+        id: nextId(prev.offlinePaymentProofs),
+        invoiceId: invoice.id,
+        flatNo: invoice.flatNo,
+        residentName: invoice.residentName,
+        month: invoice.month,
+        amount: invoice.amount,
+        method: input.method,
+        referenceNo: input.referenceNo,
+        notes: input.notes,
+        submittedAt: todayIso(),
+        status: "pending",
+        proofAttachment: input.proofAttachment,
+      };
+      const uploader = prev.currentUser.name || ROLE_META[prev.currentUser.role].shortLabel;
+      const fileMeta: FileAuditMetadata = {
+        bucket: input.proofAttachment.bucket,
+        object_path: input.proofAttachment.storagePath,
+        file_name: input.proofAttachment.fileName,
+        mime_type: input.proofAttachment.mimeType,
+        size_bytes: input.proofAttachment.sizeBytes,
+        uploaded_by: uploader,
+      };
+      return {
+        ...prev,
+        offlinePaymentProofs: [proof, ...prev.offlinePaymentProofs],
+        auditLogs: appendAudit(
+          prev,
+          "Submitted Offline Payment Proof",
+          `${invoice.flatNo} - ${invoice.month}`,
+          `₹${invoice.amount.toLocaleString()} via ${input.method} (${input.referenceNo})`,
+          undefined,
+          fileMeta,
+        ),
+      };
+    });
+  };
+
+  const reviewOfflinePaymentProof = (proofId: number, decision: "verified" | "rejected") => {
+    setState((prev) => {
+      const proof = prev.offlinePaymentProofs.find((p) => p.id === proofId);
+      if (!proof || proof.status !== "pending") return prev;
+      const reviewer = ROLE_META[prev.currentUser.role].shortLabel;
+
+      const updatedProofs = prev.offlinePaymentProofs.map((p) =>
+        p.id === proofId ? { ...p, status: decision, reviewedBy: reviewer } : p,
+      );
+
+      if (decision === "rejected") {
+        return {
+          ...prev,
+          offlinePaymentProofs: updatedProofs,
+          auditLogs: appendAudit(
+            prev,
+            "Rejected Offline Payment Proof",
+            `${proof.flatNo} - ${proof.month}`,
+            `Ref ${proof.referenceNo} rejected by ${reviewer}`,
+          ),
+        };
+      }
+
+      const invoice = prev.invoices.find((i) => i.id === proof.invoiceId);
+      if (!invoice || invoice.status === "paid") {
+        return {
+          ...prev,
+          offlinePaymentProofs: updatedProofs,
+        };
+      }
+
+      const { nextState } = recordPaymentEffects(
+        prev,
+        invoice,
+        proof.method,
+        proof.referenceNo,
+        "Verified Offline Payment Proof",
+      );
+      return {
+        ...nextState,
+        offlinePaymentProofs: updatedProofs,
+      };
     });
   };
 
@@ -788,8 +905,11 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     receiptStorageProvider?: "supabase" | "local";
     receiptStoragePath?: string;
     receiptUrl?: string;
+    receiptMimeType?: string;
+    receiptSizeBytes?: number;
   }) => {
     setState((prev) => {
+      const uploader = prev.currentUser.name || ROLE_META[prev.currentUser.role].shortLabel;
       const exp: ExpenseRequest = {
         id: nextId(prev.expenses),
         title: input.title,
@@ -803,11 +923,24 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         receiptStorageProvider: input.receiptStorageProvider,
         receiptStoragePath: input.receiptStoragePath,
         receiptUrl: input.receiptUrl,
+        receiptMimeType: input.receiptMimeType,
+        receiptSizeBytes: input.receiptSizeBytes,
       };
+      const fileMeta: FileAuditMetadata | undefined =
+        input.receiptName && input.receiptStoragePath
+          ? {
+              bucket: "expense-receipts",
+              object_path: input.receiptStoragePath,
+              file_name: input.receiptName,
+              mime_type: input.receiptMimeType ?? "application/octet-stream",
+              size_bytes: input.receiptSizeBytes ?? 0,
+              uploaded_by: uploader,
+            }
+          : undefined;
       return {
         ...prev,
         expenses: [exp, ...prev.expenses],
-        auditLogs: appendAudit(prev, "Submitted Expense", exp.title, `₹${exp.amount.toLocaleString()} awaiting approval`),
+        auditLogs: appendAudit(prev, "Submitted Expense", exp.title, `₹${exp.amount.toLocaleString()} awaiting approval`, undefined, fileMeta),
       };
     });
   };
@@ -861,7 +994,13 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   };
 
-  const addComplaint = (input: { title: string; description: string; priority: "low" | "medium" | "high"; anonymous: boolean }) => {
+  const addComplaint = (input: {
+    title: string;
+    description: string;
+    priority: "low" | "medium" | "high";
+    anonymous: boolean;
+    attachment?: StoredAttachment;
+  }) => {
     setState((prev) => {
       const created: Complaint = {
         id: nextId(prev.complaints),
@@ -872,11 +1011,23 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         date: todayIso(),
         anonymous: input.anonymous,
         submittedBy: input.anonymous ? "Anonymous" : prev.currentUser.flatNo || prev.currentUser.name,
+        attachment: input.attachment,
       };
+      const uploader = input.anonymous ? "Anonymous" : prev.currentUser.name || ROLE_META[prev.currentUser.role].shortLabel;
+      const fileMeta: FileAuditMetadata | undefined = input.attachment
+        ? {
+            bucket: input.attachment.bucket,
+            object_path: input.attachment.storagePath,
+            file_name: input.attachment.fileName,
+            mime_type: input.attachment.mimeType,
+            size_bytes: input.attachment.sizeBytes,
+            uploaded_by: uploader,
+          }
+        : undefined;
       return {
         ...prev,
         complaints: [created, ...prev.complaints],
-        auditLogs: appendAudit(prev, "Filed Complaint", created.title, `Priority: ${created.priority}`),
+        auditLogs: appendAudit(prev, "Filed Complaint", created.title, `Priority: ${created.priority}`, undefined, fileMeta),
       };
     });
   };
@@ -984,10 +1135,21 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         timeIn: nowTimeLabel(),
         status: "checked-in",
       };
+      const uploader = prev.currentUser.name || ROLE_META[prev.currentUser.role].shortLabel;
+      const fileMeta: FileAuditMetadata | undefined = visitor.mediaAttachment
+        ? {
+            bucket: visitor.mediaAttachment.bucket,
+            object_path: visitor.mediaAttachment.storagePath,
+            file_name: visitor.mediaAttachment.fileName,
+            mime_type: visitor.mediaAttachment.mimeType,
+            size_bytes: visitor.mediaAttachment.sizeBytes,
+            uploaded_by: uploader,
+          }
+        : undefined;
       return {
         ...prev,
         visitors: [entry, ...prev.visitors],
-        auditLogs: appendAudit(prev, "Checked In Visitor", `${entry.name} (${entry.flat})`, entry.purpose),
+        auditLogs: appendAudit(prev, "Checked In Visitor", `${entry.name} (${entry.flat})`, entry.purpose, undefined, fileMeta),
       };
     });
   };
@@ -1064,12 +1226,23 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         date: todayIso(),
         uploadedBy: ROLE_META[prev.currentUser.role].shortLabel,
       };
+      const uploader = prev.currentUser.name || ROLE_META[prev.currentUser.role].shortLabel;
+      const fileMeta: FileAuditMetadata | undefined = doc.storagePath
+        ? {
+            bucket: "colony-documents",
+            object_path: doc.storagePath,
+            file_name: doc.name,
+            mime_type: doc.mimeType ?? "application/octet-stream",
+            size_bytes: doc.sizeBytes ?? 0,
+            uploaded_by: uploader,
+          }
+        : undefined;
       return {
         ...prev,
         documentFolders: prev.documentFolders.map((f) =>
           f.id === folderId ? { ...f, documents: [created, ...f.documents] } : f,
         ),
-        auditLogs: appendAudit(prev, "Uploaded Document", created.name, `Added to ${folder.name}`),
+        auditLogs: appendAudit(prev, "Uploaded Document", created.name, `Added to ${folder.name}`, undefined, fileMeta),
       };
     });
   };
@@ -1105,9 +1278,11 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         approveRegistration,
         rejectRegistration,
         generateMonthlyInvoices,
+        importInvoices,
         payInvoice,
-        syncVerifiedInvoicePayment,
         reconcileOfflinePayment,
+        submitOfflinePaymentProof,
+        reviewOfflinePaymentProof,
         submitExpense,
         reviewExpense,
         addAnnouncement,

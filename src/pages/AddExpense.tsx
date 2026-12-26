@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Upload } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { AppHeader } from "@/components/AppHeader";
+import { FileUploadField } from "@/components/FileUploadField";
 import { GuardRestricted } from "@/components/GuardRestricted";
 import { useColony } from "@/context/ColonyContext";
 import { uploadColonyFile } from "@/lib/storage";
@@ -60,6 +61,8 @@ const AddExpense = () => {
             receiptStorageProvider?: "supabase" | "local";
             receiptStoragePath?: string;
             receiptUrl?: string;
+            receiptMimeType?: string;
+            receiptSizeBytes?: number;
           }
         | undefined;
 
@@ -70,6 +73,8 @@ const AddExpense = () => {
           receiptStorageProvider: stored.storageProvider,
           receiptStoragePath: stored.storagePath,
           receiptUrl: stored.fileUrl,
+          receiptMimeType: stored.mimeType,
+          receiptSizeBytes: stored.sizeBytes,
         };
       }
 
@@ -169,26 +174,14 @@ const AddExpense = () => {
                 />
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="receipt" className="text-base">Upload Receipt</Label>
-                <label
-                  htmlFor="receipt"
-                  className="block border-2 border-dashed border-border rounded-lg p-8 text-center hover:bg-muted/50 transition-colors cursor-pointer"
-                >
-                  <Upload className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
-                  <p className="text-sm text-muted-foreground">
-                    {receiptFile ? `Selected: ${receiptFile.name}` : "Click to attach receipt file"}
-                  </p>
-                  <p className="text-xs text-muted-foreground mt-1">PDF, PNG, JPG up to 10MB</p>
-                  <input
-                    type="file"
-                    id="receipt"
-                    className="hidden"
-                    accept=".pdf,.png,.jpg,.jpeg"
-                    onChange={(e) => setReceiptFile(e.target.files?.[0] ?? null)}
-                  />
-                </label>
-              </div>
+              <FileUploadField
+                label="Upload Receipt (PDF / JPG / PNG)"
+                value={receiptFile}
+                onChange={setReceiptFile}
+                accept=".pdf,.png,.jpg,.jpeg"
+                hint="Drag and drop vendor bill here, or click to browse (PDF, PNG, JPG · max 5 MB)"
+                disabled={uploading}
+              />
 
               <div className="flex gap-4 pt-4">
                 <Button type="button" variant="outline" className="flex-1" onClick={() => navigate(-1)}>

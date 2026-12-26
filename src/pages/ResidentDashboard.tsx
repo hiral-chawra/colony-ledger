@@ -20,10 +20,24 @@ import {
 } from "lucide-react";
 import PremiumModal from "@/components/PremiumModal";
 import { AppHeader } from "@/components/AppHeader";
+import { ResidentAnalyticsSection } from "@/components/DashboardCharts";
+import {
+  DashboardAlertBanner,
+  DashboardFilters,
+  GlobalFilterBar,
+  KpiSummaryStrip,
+  QuickActionsDock,
+} from "@/components/DashboardEnhancements";
 import { useColony } from "@/context/ColonyContext";
 
 const ResidentDashboard = () => {
   const [showPremiumModal, setShowPremiumModal] = useState(false);
+  const [filters, setFilters] = useState<DashboardFilters>({
+    timeframe: "6m",
+    customMonth: new Date().toISOString().slice(0, 7),
+    wing: "all",
+    category: "all",
+  });
   const navigate = useNavigate();
   const { currentUser, isPremium, colonyConfig, invoices } = useColony();
 
@@ -59,6 +73,14 @@ const ResidentDashboard = () => {
       />
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <DashboardAlertBanner mode="resident" />
+
+        <GlobalFilterBar filters={filters} onChange={setFilters} />
+
+        <QuickActionsDock />
+
+        <KpiSummaryStrip filters={filters} />
+
         {/* Maintenance Due Card */}
         {pendingInvoice ? (
           <Card className="mb-8 border-destructive/20 bg-gradient-to-r from-destructive/5 to-background shadow-md">
@@ -102,6 +124,9 @@ const ResidentDashboard = () => {
             </CardContent>
           </Card>
         )}
+
+        {/* Resident Analytics */}
+        <ResidentAnalyticsSection filters={filters} />
 
         {/* Free Features */}
         <section className="mb-12">
