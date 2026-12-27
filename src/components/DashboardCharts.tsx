@@ -553,7 +553,7 @@ export function SecretaryAnalyticsSection({ filters = DEFAULT_FILTERS }: { filte
                 data={cashFlowData as unknown as Record<string, unknown>[]}
                 xDataKey="date"
                 aspectRatio="2 / 1"
-                insetBarsForXAxis
+                barEdgeInset
               >
                 <Grid horizontal />
                 <SeriesBar dataKey="income" fill="#10b981" />
