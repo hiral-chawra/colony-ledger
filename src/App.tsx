@@ -6,6 +6,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { ColonyProvider } from "@/context/ColonyContext";
 import Index from "./pages/Index";
 import Login from "./pages/Login";
+import GetStarted from "./pages/GetStarted";
 import PendingApproval from "./pages/PendingApproval";
 import ResidentDashboard from "./pages/ResidentDashboard";
 import SecretaryDashboard from "./pages/SecretaryDashboard";
@@ -39,6 +40,7 @@ const App = () => (
           <Routes>
             <Route path="/" element={<Index />} />
             <Route path="/login" element={<Login />} />
+            <Route path="/get-started" element={<GetStarted />} />
             <Route path="/pending-approval" element={<PendingApproval />} />
             <Route path="/dashboard" element={<ResidentDashboard />} />
             <Route path="/secretary" element={<SecretaryDashboard />} />

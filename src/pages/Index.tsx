@@ -31,7 +31,7 @@ const Index = () => {
             <div className="flex gap-4 justify-center">
               <Button 
                 size="lg"
-                onClick={() => navigate("/login")}
+                onClick={() => navigate("/get-started")}
                 className="h-14 px-8 text-lg font-semibold shadow-lg"
               >
                 Get Started
