@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { ColonyProvider } from "@/context/ColonyContext";
+import { ProtectedRoute } from "@/components/ProtectedRoute";
 import Index from "./pages/Index";
 import Login from "./pages/Login";
 import GetStarted from "./pages/GetStarted";
@@ -42,24 +43,24 @@ const App = () => (
             <Route path="/login" element={<Login />} />
             <Route path="/get-started" element={<GetStarted />} />
             <Route path="/pending-approval" element={<PendingApproval />} />
-            <Route path="/dashboard" element={<ResidentDashboard />} />
-            <Route path="/secretary" element={<SecretaryDashboard />} />
-            <Route path="/ledger" element={<Ledger />} />
-            <Route path="/invoices" element={<Invoices />} />
-            <Route path="/invoice/:id" element={<InvoiceDetail />} />
-            <Route path="/payments" element={<Payments />} />
-            <Route path="/payment/:id" element={<PaymentCheckout />} />
-            <Route path="/add-expense" element={<AddExpense />} />
-            <Route path="/announcements" element={<Announcements />} />
-            <Route path="/complaints" element={<Complaints />} />
-            <Route path="/donations" element={<Donations />} />
-            <Route path="/visitors" element={<VisitorManagement />} />
-            <Route path="/events" element={<Events />} />
-            <Route path="/polls" element={<Polls />} />
-            <Route path="/meetings" element={<Meetings />} />
-            <Route path="/documents" element={<DocumentVault />} />
-            <Route path="/residents" element={<ManageResidents />} />
-            <Route path="/reports" element={<Reports />} />
+            <Route path="/dashboard" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><ResidentDashboard /></ProtectedRoute>} />
+            <Route path="/secretary" element={<ProtectedRoute allowedRoles={["committee", "treasurer"]}><SecretaryDashboard /></ProtectedRoute>} />
+            <Route path="/ledger" element={<ProtectedRoute requiredPermission="view_finances"><Ledger /></ProtectedRoute>} />
+            <Route path="/invoices" element={<ProtectedRoute requiredPermission="view_finances"><Invoices /></ProtectedRoute>} />
+            <Route path="/invoice/:id" element={<ProtectedRoute requiredPermission="view_finances"><InvoiceDetail /></ProtectedRoute>} />
+            <Route path="/payments" element={<ProtectedRoute requiredPermission="view_finances"><Payments /></ProtectedRoute>} />
+            <Route path="/payment/:id" element={<ProtectedRoute requiredPermission="view_finances"><PaymentCheckout /></ProtectedRoute>} />
+            <Route path="/add-expense" element={<ProtectedRoute requiredPermission="add_expense"><AddExpense /></ProtectedRoute>} />
+            <Route path="/announcements" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Announcements /></ProtectedRoute>} />
+            <Route path="/complaints" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Complaints /></ProtectedRoute>} />
+            <Route path="/donations" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Donations /></ProtectedRoute>} />
+            <Route path="/visitors" element={<ProtectedRoute><VisitorManagement /></ProtectedRoute>} />
+            <Route path="/events" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Events /></ProtectedRoute>} />
+            <Route path="/polls" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Polls /></ProtectedRoute>} />
+            <Route path="/meetings" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><Meetings /></ProtectedRoute>} />
+            <Route path="/documents" element={<ProtectedRoute allowedRoles={["resident", "committee", "treasurer"]}><DocumentVault /></ProtectedRoute>} />
+            <Route path="/residents" element={<ProtectedRoute requiredPermission="manage_residents"><ManageResidents /></ProtectedRoute>} />
+            <Route path="/reports" element={<ProtectedRoute requiredPermission="view_finances"><Reports /></ProtectedRoute>} />
             {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
             <Route path="*" element={<NotFound />} />
           </Routes>

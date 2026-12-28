@@ -52,6 +52,15 @@ const AddExpense = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedAmount = Number(amount);
+    if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      toast({
+        title: "Invalid Expense Details",
+        description: "Enter an expense title and an amount greater than ₹0.",
+        variant: "destructive",
+      });
+      return;
+    }
     setUploading(true);
 
     try {

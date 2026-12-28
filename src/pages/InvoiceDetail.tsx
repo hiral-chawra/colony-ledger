@@ -18,13 +18,28 @@ const InvoiceDetail = () => {
     return <GuardRestricted areaName="invoice details" />;
   }
 
-  const invoice = invoices.find((inv) => inv.id === Number(id)) ?? invoices[0];
+  const invoice = invoices.find((inv) => inv.id === Number(id));
   if (!invoice) {
     return (
       <div className="min-h-screen bg-background">
-        <AppHeader title="Invoice Details" backPath="/invoices" />
-        <main className="max-w-4xl mx-auto px-4 py-12">
+        <AppHeader title="Invoice Not Found" backPath="/invoices" />
+        <main className="max-w-4xl mx-auto px-4 py-12 space-y-4">
+          <p className="text-muted-foreground">Invoice #{id} could not be found.</p>
           <Button onClick={() => navigate("/invoices")}>Back to Invoices</Button>
+        </main>
+      </div>
+    );
+  }
+
+  if (currentUser.role === "resident" && currentUser.flatNo && invoice.flatNo !== currentUser.flatNo) {
+    return (
+      <div className="min-h-screen bg-background">
+        <AppHeader title="Access Restricted" backPath="/invoices" />
+        <main className="max-w-4xl mx-auto px-4 py-12 space-y-4">
+          <p className="text-muted-foreground">
+            Residents can only inspect invoices belonging to their own flat ({currentUser.flatNo}).
+          </p>
+          <Button onClick={() => navigate("/invoices")}>Back to My Invoices</Button>
         </main>
       </div>
     );

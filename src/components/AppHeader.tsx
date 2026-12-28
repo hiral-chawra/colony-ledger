@@ -9,7 +9,7 @@ import { ROLE_META, UserRole } from "@/lib/permissions";
 import { useToast } from "@/hooks/use-toast";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { supabase } from "@/lib/supabase";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 interface AppHeaderProps {
   title: string;
@@ -30,7 +30,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 }) => {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { currentUser, isPremium, colonyConfig, switchRole, togglePremiumPlan, clearWorkspaceData } = useColony();
+  const { authMode, currentUser, isPremium, colonyConfig, switchRole, togglePremiumPlan, clearWorkspaceData, signOutAll } = useColony();
   const [exitDialogOpen, setExitDialogOpen] = useState(false);
   const [exitReason, setExitReason] = useState("");
   const [exitPending, setExitPending] = useState(false);
@@ -50,7 +50,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   }, [currentUser.role, currentUser.email]);
 
   useEffect(() => {
-    if (currentUser.role !== "resident") return;
+    if (!isSupabaseConfigured) return;
     let mounted = true;
     const checkMembership = async () => {
       const { data: userResult } = await supabase.auth.getUser();
@@ -111,18 +111,25 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             </Button>}
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-primary hidden sm:block" />
-              <Select value={currentUser.role} onValueChange={(v) => handleRoleChange(v as UserRole)}>
-                <SelectTrigger className="h-8 w-[170px] text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(Object.keys(ROLE_META) as UserRole[]).map((role) => (
-                    <SelectItem key={role} value={role} className="text-xs">
-                      {ROLE_META[role].label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {authMode === "supabase" ? (
+                <Badge variant="outline" className="h-8 px-3 text-xs font-medium">
+                  {ROLE_META[currentUser.role].shortLabel}
+                  {currentUser.flatNo ? ` • ${currentUser.flatNo}` : ""}
+                </Badge>
+              ) : (
+                <Select value={currentUser.role} onValueChange={(v) => handleRoleChange(v as UserRole)}>
+                  <SelectTrigger className="h-8 w-[170px] text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(ROLE_META) as UserRole[]).map((role) => (
+                      <SelectItem key={role} value={role} className="text-xs">
+                        {ROLE_META[role].label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
 
             {isPremium ? (
@@ -145,30 +152,32 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               </Button>
             )}
 
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-8 px-2 text-xs text-muted-foreground"
-              onClick={() => {
-                clearWorkspaceData();
-                toast({ title: "Workspace cleared", description: "All local colony records have been cleared." });
-              }}
-              title="Clear Local Data"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </Button>
+            {authMode === "local" && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs text-muted-foreground"
+                onClick={() => {
+                  clearWorkspaceData();
+                  toast({ title: "Workspace cleared", description: "All local colony records have been cleared." });
+                }}
+                title="Clear Local Data"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </Button>
+            )}
 
             <Button
               variant="ghost"
               size="sm"
               className="h-8 px-2 text-xs text-muted-foreground"
               onClick={() => {
-                void supabase.auth.signOut();
-                navigate("/login");
+                void signOutAll().then(() => navigate("/login"));
               }}
               title="Sign Out"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 mr-1" />
+              <span className="hidden sm:inline">Sign Out</span>
             </Button>
           </div>
         </div>

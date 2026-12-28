@@ -87,10 +87,13 @@ const SecretaryDashboard = () => {
   const {
     currentUser,
     isPremium,
+    authMode,
     can,
     colonyConfig,
     residents,
+    supabaseMembers,
     pendingRegistrations,
+    refreshSupabaseDirectory,
     invoices,
     offlinePaymentProofs,
     expenses,
@@ -165,6 +168,31 @@ const SecretaryDashboard = () => {
   const handleBulkGenerate = () => {
     const label = invoiceMonth.trim();
     if (!label) return;
+    if (residents.length === 0) {
+      toast({
+        title: "No Residents in Directory",
+        description: "Approve residents in the Society Approval Queue or add flats in Manage Residents first.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const baseAmount =
+      colonyConfig.billingMode === "fixed"
+        ? colonyConfig.fixedMonthlyAmount
+        : Math.round(1100 * colonyConfig.ratePerSqFt);
+    const totalPerFlat =
+      baseAmount +
+      colonyConfig.waterCharges +
+      colonyConfig.sinkingFund +
+      colonyConfig.securityCharges;
+    if (totalPerFlat <= 0) {
+      toast({
+        title: "Configure Maintenance Charges First",
+        description: "Set maintenance rate / fixed monthly amount in the Colony Config tab before generating invoices.",
+        variant: "destructive",
+      });
+      return;
+    }
     const count = generateMonthlyInvoices(label);
     toast({
       title: count > 0 ? "Invoices Generated" : "Invoices Already Exist",
@@ -335,8 +363,14 @@ const SecretaryDashboard = () => {
             {showOnboardingTab && (
               <TabsTrigger value="onboarding">
                 Onboarding
-                {pendingRegistrations.length > 0 && (
-                  <Badge variant="secondary" className="ml-2 text-xs">{pendingRegistrations.length}</Badge>
+                {(authMode === "supabase"
+                  ? supabaseMembers.filter((m) => m.status === "pending").length
+                  : pendingRegistrations.length) > 0 && (
+                  <Badge variant="secondary" className="ml-2 text-xs">
+                    {authMode === "supabase"
+                      ? supabaseMembers.filter((m) => m.status === "pending").length
+                      : pendingRegistrations.length}
+                  </Badge>
                 )}
               </TabsTrigger>
             )}
@@ -673,22 +707,69 @@ const SecretaryDashboard = () => {
             </Card>
           </TabsContent>
 
-          {/* 3. Resident Onboarding Queue */}
+          {/* 3. Resident & Member Onboarding Directory */}
           <TabsContent value="onboarding" className="space-y-6">
             <Card>
-              <CardHeader className="flex flex-row items-center justify-between">
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
                 <div>
-                  <CardTitle>Resident Onboarding & Verification Queue</CardTitle>
-                  <CardDescription>Verify flat ownership/tenancy documents before granting colony access</CardDescription>
+                  <CardTitle>Society Members & Onboarding Directory</CardTitle>
+                  <CardDescription>
+                    {authMode === "supabase"
+                      ? "Live directory of Residents, Treasurer, Committee Members, and Security Guards in Supabase. Pending first-login approvals appear in the Approval Queue above."
+                      : "Verify flat ownership/tenancy documents before granting colony access"}
+                  </CardDescription>
                 </div>
-                {can("manage_residents") && (
-                  <Button variant="outline" onClick={() => navigate("/residents")}>
-                    Open Full Resident Directory
-                  </Button>
-                )}
+                <div className="flex flex-wrap gap-2">
+                  {authMode === "supabase" && (
+                    <Button variant="outline" size="sm" onClick={() => void refreshSupabaseDirectory()}>
+                      Sync Members
+                    </Button>
+                  )}
+                  {can("manage_residents") && (
+                    <Button variant="outline" size="sm" onClick={() => navigate("/residents")}>
+                      Open Full Directory
+                    </Button>
+                  )}
+                </div>
               </CardHeader>
               <CardContent>
-                {pendingRegistrations.length === 0 ? (
+                {authMode === "supabase" ? (
+                  supabaseMembers.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No registered society accounts synced yet.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {supabaseMembers.map((member) => (
+                        <div
+                          key={member.member_id}
+                          className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg border border-border"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-semibold">{member.full_name}</p>
+                              <Badge variant="default">{ROLE_META[member.role].shortLabel}</Badge>
+                              {member.flat_no && <Badge variant="secondary">{member.flat_no}</Badge>}
+                              <Badge
+                                variant={
+                                  member.status === "active"
+                                    ? "outline"
+                                    : member.status === "suspended"
+                                    ? "destructive"
+                                    : "secondary"
+                                }
+                                className="capitalize"
+                              >
+                                {member.status}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-muted-foreground mt-1">
+                              {member.email || "No email"} {member.phone ? `• ${member.phone}` : ""}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : pendingRegistrations.length === 0 ? (
                   <p className="text-sm text-muted-foreground">No pending onboarding requests.</p>
                 ) : (
                   <div className="space-y-3">

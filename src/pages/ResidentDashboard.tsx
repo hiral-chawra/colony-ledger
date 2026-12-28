@@ -43,7 +43,7 @@ const ResidentDashboard = () => {
 
   const pendingInvoice = invoices.find(
     (inv) => inv.flatNo === currentUser.flatNo && inv.status !== "paid",
-  ) ?? invoices.find((inv) => inv.status !== "paid");
+  );
 
   const freeFeatures = [
     { icon: CreditCard, title: "Pay Maintenance", description: "View and pay your monthly dues", path: "/invoices" },

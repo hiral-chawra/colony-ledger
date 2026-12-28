@@ -459,8 +459,10 @@ export function DashboardAlertBanner({ mode }: { mode: "resident" | "secretary" 
   }
 
   const pendingInvoice =
-    invoices.find((inv) => inv.flatNo === currentUser.flatNo && inv.status !== "paid") ??
-    invoices.find((inv) => inv.status !== "paid");
+    currentUser.role === "resident" && currentUser.flatNo
+      ? invoices.find((inv) => inv.flatNo === currentUser.flatNo && inv.status !== "paid")
+      : invoices.find((inv) => inv.flatNo === currentUser.flatNo && inv.status !== "paid") ??
+        invoices.find((inv) => inv.status !== "paid");
 
   if (!pendingInvoice) return null;
 
@@ -527,9 +529,14 @@ export function QuickActionsDock() {
     [invoices, currentUser.flatNo],
   );
 
-  const targetInvoice = unpaidInvoices[0] ?? invoices.find((inv) => inv.status !== "paid");
+  const targetInvoice =
+    currentUser.role === "resident" && currentUser.flatNo
+      ? unpaidInvoices[0]
+      : unpaidInvoices[0] ?? invoices.find((inv) => inv.status !== "paid");
   const latestPayment =
-    payments.find((p) => !currentUser.flatNo || p.flatNo === currentUser.flatNo) ?? payments[0];
+    currentUser.role === "resident" && currentUser.flatNo
+      ? payments.find((p) => p.flatNo === currentUser.flatNo)
+      : payments.find((p) => !currentUser.flatNo || p.flatNo === currentUser.flatNo) ?? payments[0];
 
   const handleQuickPay = () => {
     if (!targetInvoice) {
@@ -700,7 +707,12 @@ export function QuickActionsDock() {
                   <SelectValue placeholder="Select unpaid invoice" />
                 </SelectTrigger>
                 <SelectContent>
-                  {(unpaidInvoices.length > 0 ? unpaidInvoices : invoices.filter((i) => i.status !== "paid")).map(
+                  {(currentUser.role === "resident" && currentUser.flatNo
+                    ? unpaidInvoices
+                    : unpaidInvoices.length > 0
+                    ? unpaidInvoices
+                    : invoices.filter((i) => i.status !== "paid")
+                  ).map(
                     (inv) => (
                       <SelectItem key={inv.id} value={String(inv.id)}>
                         {inv.flatNo} • {inv.month} (₹{inv.amount.toLocaleString("en-IN")})

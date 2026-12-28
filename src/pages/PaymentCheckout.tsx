@@ -61,7 +61,35 @@ const PaymentCheckout = () => {
     );
   }
 
+  if (currentUser.role === "resident" && currentUser.flatNo && invoice.flatNo !== currentUser.flatNo) {
+    return (
+      <div className="min-h-screen bg-background">
+        <AppHeader title="Access Restricted" backPath="/invoices" />
+        <main className="max-w-xl mx-auto px-4 py-16">
+          <Card>
+            <CardHeader>
+              <CardTitle>Not Authorized for Flat {invoice.flatNo}</CardTitle>
+              <CardDescription>
+                Residents can only pay or upload proofs for their own flat ({currentUser.flatNo}).
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button onClick={() => navigate("/invoices")}>Back to My Invoices</Button>
+            </CardContent>
+          </Card>
+        </main>
+      </div>
+    );
+  }
+
   const handleOpenRazorpay = () => {
+    if (invoice.status === "paid") {
+      toast({
+        title: "Invoice Already Paid",
+        description: `Invoice for ${invoice.month} (${invoice.flatNo}) is already settled.`,
+      });
+      return;
+    }
     const order = createDemoRazorpayOrder({
       amountInRupees: invoice.amount,
       receipt: `inv_${invoice.id}_${invoice.flatNo}`,

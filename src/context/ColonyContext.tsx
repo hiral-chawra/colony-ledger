@@ -1,7 +1,17 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { hasPermission, normalizeRole, Permission, ROLE_META, UserRole } from "@/lib/permissions";
 import { RazorpaySuccessPayload } from "@/lib/razorpay";
+import {
+  clearPendingOnboardingAction,
+  ColonyDirectoryMember,
+  ColonyMemberRecord,
+  createSocietyInSupabase,
+  getPendingOnboardingAction,
+  loadMembershipForUser,
+  submitJoinSocietyRequest,
+} from "@/lib/societyAuth";
 import { StorageBucket, StoredAttachment } from "@/lib/storage";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 export interface CurrentUser {
   name: string;
@@ -299,6 +309,34 @@ interface ColonyState {
 
 const STORAGE_KEY = "colony_ledger_state_clean_v1";
 
+const storageKeyForColony = (colonyId: string | null) =>
+  colonyId ? `${STORAGE_KEY}_${colonyId}` : STORAGE_KEY;
+
+function loadStoredColonyState(colonyId: string | null): ColonyState {
+  try {
+    const saved = localStorage.getItem(storageKeyForColony(colonyId));
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<ColonyState>;
+      return {
+        ...DEFAULT_STATE,
+        ...parsed,
+        currentUser: {
+          ...DEFAULT_STATE.currentUser,
+          ...parsed.currentUser,
+          role: normalizeRole(parsed.currentUser?.role),
+        },
+        auditLogs: (parsed.auditLogs ?? []).map((log) => ({
+          ...log,
+          actorRole: normalizeRole(log.actorRole),
+        })),
+      };
+    }
+  } catch {
+    // Ignore corrupt localStorage and fall back to empty defaults
+  }
+  return DEFAULT_STATE;
+}
+
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -356,6 +394,16 @@ const DEFAULT_STATE: ColonyState = {
 };
 
 interface ColonyContextValue extends ColonyState {
+  authMode: "supabase" | "local";
+  authStatus: "loading" | "anonymous" | "pending" | "active";
+  activeColonyId: string | null;
+  activeMemberStatus: "pending" | "active" | "suspended" | null;
+  supabaseUserId: string | null;
+  supabaseMembers: ColonyDirectoryMember[];
+  directoryLoading: boolean;
+  refreshSupabaseSession: () => Promise<ColonyMemberRecord | null>;
+  refreshSupabaseDirectory: (colonyId?: string) => Promise<void>;
+  signOutAll: () => Promise<void>;
   can: (permission: Permission) => boolean;
   loginAsRole: (role: UserRole, email?: string, name?: string, flatNo?: string) => void;
   switchRole: (role: UserRole) => void;
@@ -441,38 +489,262 @@ function nextId(items: { id: number }[]): number {
 }
 
 export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<ColonyState>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as Partial<ColonyState>;
-        return {
-          ...DEFAULT_STATE,
-          ...parsed,
-          currentUser: {
-            ...DEFAULT_STATE.currentUser,
-            ...parsed.currentUser,
-            role: normalizeRole(parsed.currentUser?.role),
-          },
-          auditLogs: (parsed.auditLogs ?? []).map((log) => ({
-            ...log,
-            actorRole: normalizeRole(log.actorRole),
-          })),
-        };
-      }
-    } catch {
-      // Ignore corrupt localStorage and fall back to empty defaults
-    }
-    return DEFAULT_STATE;
-  });
+  const authMode: "supabase" | "local" = isSupabaseConfigured ? "supabase" : "local";
+  const [state, setState] = useState<ColonyState>(() =>
+    isSupabaseConfigured ? DEFAULT_STATE : loadStoredColonyState(null),
+  );
+  const [authStatus, setAuthStatus] = useState<"loading" | "anonymous" | "pending" | "active">(
+    isSupabaseConfigured ? "loading" : "active",
+  );
+  const [activeColonyId, setActiveColonyId] = useState<string | null>(null);
+  const [activeMemberStatus, setActiveMemberStatus] = useState<"pending" | "active" | "suspended" | null>(null);
+  const [supabaseUserId, setSupabaseUserId] = useState<string | null>(null);
+  const [supabaseMembers, setSupabaseMembers] = useState<ColonyDirectoryMember[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const syncingRef = useRef<Promise<ColonyMemberRecord | null> | null>(null);
 
   useEffect(() => {
+    if (authMode === "supabase" && !activeColonyId) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(storageKeyForColony(activeColonyId), JSON.stringify(state));
     } catch {
       // Ignore storage quota errors
     }
-  }, [state]);
+  }, [state, authMode, activeColonyId]);
+
+  const refreshSupabaseDirectory = useCallback(
+    async (colonyIdOverride?: string) => {
+      const targetColonyId = colonyIdOverride ?? activeColonyId;
+      if (!isSupabaseConfigured || !targetColonyId) {
+        setSupabaseMembers([]);
+        return;
+      }
+
+      setDirectoryLoading(true);
+      try {
+        const { data, error } = await supabase.rpc("get_colony_members", {
+          p_colony_id: targetColonyId,
+        });
+        if (error || !Array.isArray(data)) {
+          return;
+        }
+        const rows = (data as Array<Record<string, unknown>>).map((row) => ({
+          member_id: Number(row.member_id ?? 0),
+          colony_id: String(row.colony_id ?? targetColonyId),
+          user_id: String(row.user_id ?? ""),
+          role: normalizeRole(String(row.role ?? "resident")),
+          flat_no: String(row.flat_no ?? ""),
+          status: (row.status as ColonyDirectoryMember["status"]) ?? "pending",
+          rejection_count: Number(row.rejection_count ?? 0),
+          created_at: String(row.created_at ?? ""),
+          full_name: String(row.full_name ?? "Member"),
+          email: String(row.email ?? ""),
+          phone: String(row.phone ?? ""),
+        }));
+        setSupabaseMembers(rows);
+
+        // Auto-sync active Supabase residents into the society's resident billing roster
+        const activeResidentRows = rows.filter((r) => r.status === "active" && r.role === "resident" && r.flat_no.trim());
+        if (activeResidentRows.length > 0) {
+          setState((prev) => {
+            const existingFlats = new Set(prev.residents.map((res) => res.flatNo.trim().toUpperCase()));
+            let addedAny = false;
+            const updatedResidents = [...prev.residents];
+            let nextResidentId = nextId(updatedResidents);
+
+            for (const member of activeResidentRows) {
+              const normFlat = member.flat_no.trim().toUpperCase();
+              if (!existingFlats.has(normFlat)) {
+                existingFlats.add(normFlat);
+                addedAny = true;
+                const blockPart = normFlat.split("-")[0] || normFlat.charAt(0) || "A";
+                updatedResidents.push({
+                  id: nextResidentId++,
+                  name: member.full_name || `Resident ${normFlat}`,
+                  flatNo: normFlat,
+                  block: blockPart,
+                  areaSqFt: 1100,
+                  phone: member.phone || "",
+                  email: member.email || "",
+                  residentType: "owner",
+                  status: "pending",
+                  isPremium: false,
+                });
+              }
+            }
+
+            return addedAny ? { ...prev, residents: updatedResidents } : prev;
+          });
+        }
+      } finally {
+        setDirectoryLoading(false);
+      }
+    },
+    [activeColonyId],
+  );
+
+  const syncFromSession = useCallback(async (): Promise<ColonyMemberRecord | null> => {
+    if (!isSupabaseConfigured) {
+      setAuthStatus("active");
+      return null;
+    }
+
+    if (syncingRef.current) {
+      return syncingRef.current;
+    }
+
+    const run = async (): Promise<ColonyMemberRecord | null> => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session?.user) {
+        setSupabaseUserId(null);
+        setActiveColonyId(null);
+        setActiveMemberStatus(null);
+        setSupabaseMembers([]);
+        setAuthStatus("anonymous");
+        return null;
+      }
+
+      const user = session.user;
+      setSupabaseUserId(user.id);
+
+      let membership = await loadMembershipForUser(user.id);
+      if (!membership) {
+        const pendingAction = getPendingOnboardingAction();
+        if (pendingAction) {
+          try {
+            if (pendingAction.kind === "create-society") {
+              await createSocietyInSupabase({
+                name: pendingAction.name,
+                city: pendingAction.city,
+                committeeContact: pendingAction.committeeContact,
+                flatNo: pendingAction.flatNo,
+                phone: pendingAction.phone,
+              });
+            } else {
+              await submitJoinSocietyRequest({
+                colonyId: pendingAction.colonyId,
+                role: pendingAction.role,
+                flatNo: pendingAction.flatNo,
+                fullName: pendingAction.fullName,
+                phone: pendingAction.phone,
+                residentType: pendingAction.residentType,
+              });
+            }
+            clearPendingOnboardingAction();
+            membership = await loadMembershipForUser(user.id);
+          } catch {
+            // Leave pending action intact if transient failure, unless membership already created
+            membership = await loadMembershipForUser(user.id);
+            if (membership) {
+              clearPendingOnboardingAction();
+            }
+          }
+        }
+      } else {
+        clearPendingOnboardingAction();
+      }
+
+      const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+      const fullName =
+        (typeof meta.full_name === "string" && meta.full_name.trim()) ||
+        user.email?.split("@")[0] ||
+        "Member";
+
+      if (!membership) {
+        setActiveColonyId(null);
+        setActiveMemberStatus(null);
+        setSupabaseMembers([]);
+        setState((prev) => ({
+          ...prev,
+          currentUser: {
+            ...prev.currentUser,
+            name: fullName,
+            email: user.email ?? prev.currentUser.email,
+            role: normalizeRole(typeof meta.role === "string" ? meta.role : "resident"),
+            flatNo: typeof meta.flat_no === "string" ? meta.flat_no : "",
+          },
+        }));
+        setAuthStatus("pending");
+        return null;
+      }
+
+      setActiveColonyId(membership.colony_id);
+      setActiveMemberStatus(membership.status);
+
+      const loaded = loadStoredColonyState(membership.colony_id);
+      const nextUser: CurrentUser = {
+        name: fullName,
+        email: user.email ?? loaded.currentUser.email,
+        role: membership.role,
+        flatNo:
+          membership.flat_no ||
+          (membership.role === "guard" ? "MAIN GATE" : ROLE_META[membership.role].shortLabel.toUpperCase()),
+      };
+
+      setState({
+        ...loaded,
+        currentUser: nextUser,
+        colonyConfig: {
+          ...loaded.colonyConfig,
+          colonyName: membership.colonyName || loaded.colonyConfig.colonyName,
+          city: membership.colonyCity || loaded.colonyConfig.city,
+        },
+      });
+
+      if (membership.status === "active") {
+        setAuthStatus("active");
+        if (membership.role === "committee" || membership.role === "treasurer") {
+          void refreshSupabaseDirectory(membership.colony_id);
+        }
+      } else {
+        setAuthStatus("pending");
+      }
+
+      return membership;
+    };
+
+    syncingRef.current = run().finally(() => {
+      syncingRef.current = null;
+    });
+    return syncingRef.current;
+  }, [refreshSupabaseDirectory]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    void syncFromSession();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!session) {
+        setSupabaseUserId(null);
+        setActiveColonyId(null);
+        setActiveMemberStatus(null);
+        setSupabaseMembers([]);
+        setAuthStatus("anonymous");
+        setState(DEFAULT_STATE);
+        return;
+      }
+      void syncFromSession();
+    });
+
+    return () => subscription.unsubscribe();
+  }, [syncFromSession]);
+
+  const signOutAll = async () => {
+    clearPendingOnboardingAction();
+    if (isSupabaseConfigured) {
+      await supabase.auth.signOut();
+    }
+    setSupabaseUserId(null);
+    setActiveColonyId(null);
+    setActiveMemberStatus(null);
+    setSupabaseMembers([]);
+    setState(DEFAULT_STATE);
+    setAuthStatus(isSupabaseConfigured ? "anonymous" : "active");
+  };
 
   const appendAudit = (
     prev: ColonyState,
@@ -521,6 +793,7 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const switchRole = (role: UserRole) => {
+    if (authMode === "supabase") return;
     setState((prev) => ({
       ...prev,
       currentUser: {
@@ -554,7 +827,8 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   };
 
   const clearWorkspaceData = () => {
-    localStorage.removeItem(STORAGE_KEY);
+    if (authMode === "supabase") return;
+    localStorage.removeItem(storageKeyForColony(activeColonyId));
     setState(DEFAULT_STATE);
   };
 
@@ -1266,6 +1540,16 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     <ColonyContext.Provider
       value={{
         ...state,
+        authMode,
+        authStatus,
+        activeColonyId,
+        activeMemberStatus,
+        supabaseUserId,
+        supabaseMembers,
+        directoryLoading,
+        refreshSupabaseSession: syncFromSession,
+        refreshSupabaseDirectory,
+        signOutAll,
         can,
         loginAsRole,
         switchRole,

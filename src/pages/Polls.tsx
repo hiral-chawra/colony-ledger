@@ -44,7 +44,19 @@ const Polls = () => {
 
   const handleCreatePoll = (e: React.FormEvent) => {
     e.preventDefault();
-    addPoll(question.trim(), [opt1, opt2, opt3], deadline.trim());
+    const cleanedQuestion = question.trim();
+    const cleanedOptions = Array.from(
+      new Set([opt1, opt2, opt3].map((o) => o.trim()).filter(Boolean)),
+    );
+    if (!cleanedQuestion || cleanedOptions.length < 2) {
+      toast({
+        title: "Incomplete Poll",
+        description: "Enter a question and at least 2 distinct voting options.",
+        variant: "destructive",
+      });
+      return;
+    }
+    addPoll(cleanedQuestion, cleanedOptions, deadline.trim() || "No deadline");
     toast({ title: "Poll Created", description: "Residents can now vote on this poll." });
     setQuestion("");
     setOpt1("");

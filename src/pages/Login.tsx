@@ -1,229 +1,734 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Building2 } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { ShieldCheck, Building2, MailCheck, LogOut, ArrowRight } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useColony } from "@/context/ColonyContext";
-import { normalizeRole, ROLE_META } from "@/lib/permissions";
-import { supabase } from "@/lib/supabase";
+import { ROLE_META, UserRole } from "@/lib/permissions";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import {
+  fetchPublicColonies,
+  PublicColony,
+  savePendingOnboardingAction,
+  submitJoinSocietyRequest,
+} from "@/lib/societyAuth";
+
+const SIGNUP_ROLES: { value: UserRole; label: string }[] = [
+  { value: "resident", label: "Resident (Flat Owner / Tenant)" },
+  { value: "treasurer", label: "Society Treasurer" },
+  { value: "committee", label: "Society Committee Member" },
+  { value: "guard", label: "Security Guard" },
+];
 
 const Login = () => {
-  const [isLogin, setIsLogin] = useState(true);
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [name, setName] = useState("");
-  const [flatNo, setFlatNo] = useState("");
-  const [awaitingVerification, setAwaitingVerification] = useState(false);
-  const [resetSent, setResetSent] = useState(false);
-  const [passwordRecovery, setPasswordRecovery] = useState(false);
-  const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
   const { toast } = useToast();
-  const { loginAsRole, colonyConfig, updateColonyConfig } = useColony();
+  const {
+    authMode,
+    authStatus,
+    currentUser,
+    colonyConfig,
+    loginAsRole,
+    refreshSupabaseSession,
+    signOutAll,
+  } = useColony();
 
-  const emailRedirectTo = `${window.location.origin}/login`;
+  // Sign-In state
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [localRole, setLocalRole] = useState<UserRole>("resident");
+  const [localFlatNo, setLocalFlatNo] = useState("A-101");
+
+  // Sign-Up state
+  const [colonies, setColonies] = useState<PublicColony[]>([]);
+  const [selectedColonyId, setSelectedColonyId] = useState("");
+  const [signupRole, setSignupRole] = useState<UserRole>("resident");
+  const [residentType, setResidentType] = useState<"owner" | "tenant">("owner");
+  const [signupName, setSignupName] = useState("");
+  const [signupFlatNo, setSignupFlatNo] = useState("");
+  const [signupPhone, setSignupPhone] = useState("");
+  const [signupEmail, setSignupEmail] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupConfirmPassword, setSignupConfirmPassword] = useState("");
+
+  // Auth helpers
+  const [isLoading, setIsLoading] = useState(false);
+  const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [resetEmail, setResetEmail] = useState("");
+  const [isRecoveryMode, setIsRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
 
   useEffect(() => {
-    if (searchParams.get("verified") === "1") {
-      toast({ title: "Email verified", description: "Your email is confirmed. Sign in to continue." });
-    }
-    if (searchParams.get("recovery") === "1") setPasswordRecovery(true);
-  }, [searchParams, toast]);
+    if (!isSupabaseConfigured) return;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+    void fetchPublicColonies().then(({ colonies: list }) => {
+      setColonies(list);
+      if (list.length > 0 && !selectedColonyId) {
+        setSelectedColonyId(list[0].id);
+      }
+    });
+
+    const hash = window.location.hash;
+    if (hash && hash.includes("type=recovery")) {
+      setIsRecoveryMode(true);
+    }
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setIsRecoveryMode(true);
+      }
+    });
+
+    return () => subscription.unsubscribe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
+
+    if (!isSupabaseConfigured) {
+      loginAsRole(localRole, loginEmail, loginEmail.split("@")[0] || ROLE_META[localRole].shortLabel, localFlatNo);
+      toast({
+        title: `Signed In (${ROLE_META[localRole].label})`,
+        description: "Local workspace mode active.",
+      });
+      navigate(ROLE_META[localRole].defaultRoute);
+      return;
+    }
+
+    if (!loginEmail.trim() || !loginPassword) {
+      toast({
+        title: "Missing Credentials",
+        description: "Please enter both email and password.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsLoading(true);
+    setUnconfirmedEmail(null);
     try {
-      if (passwordRecovery) {
-        if (password !== confirmPassword) throw new Error("The passwords do not match.");
-        const { error } = await supabase.auth.updateUser({ password });
-        if (error) throw error;
-        setPasswordRecovery(false);
-        setConfirmPassword("");
-        setPassword("");
-        toast({ title: "Password updated", description: "You can now sign in with your new password." });
-        return;
-      }
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
 
-      if (!isLogin) {
-        if (password !== confirmPassword) throw new Error("The passwords do not match.");
-        if (!flatNo.trim()) throw new Error("Flat number is required.");
-        const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            data: { full_name: name.trim(), flat_no: flatNo.trim().toUpperCase(), resident_type: "owner" },
-            emailRedirectTo: `${emailRedirectTo}?verified=1`,
-          },
-        });
-        if (error) throw error;
-        if (!data.session || !data.user) {
-          setAwaitingVerification(true);
-          toast({ title: "Verification email sent", description: `Check ${email.trim()} and confirm your address.` });
-          return;
+      if (error) {
+        if (error.message.toLowerCase().includes("email not confirmed")) {
+          setUnconfirmedEmail(loginEmail.trim());
         }
-        const { error: requestError } = await supabase.rpc("submit_residency_request", {
-          p_flat_no: flatNo.trim(), p_name: name.trim(), p_phone: "", p_resident_type: "owner",
-        });
-        if (requestError) throw requestError;
-        toast({ title: "Signup submitted", description: "The Society Committee must verify and approve your residency." });
-        navigate("/pending-approval");
+        toast({ title: "Sign In Failed", description: error.message, variant: "destructive" });
         return;
       }
 
-      const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-      if (error) throw error;
-      const { data: membership, error: membershipError } = await supabase
-        .from("colony_members")
-        .select("role, status, flat_no, rejection_count, colonies(name)")
-        .eq("user_id", data.user.id)
-        .limit(1)
-        .maybeSingle();
-      if (membershipError) throw membershipError;
+      if (!data.user) {
+        toast({ title: "Sign In Error", description: "Unable to resolve your account.", variant: "destructive" });
+        return;
+      }
+
+      const membership = await refreshSupabaseSession();
       if (!membership) {
-        const profileName = String(data.user.user_metadata.full_name || email.trim());
-        const { error: requestError } = await supabase.rpc("submit_residency_request", {
-          p_flat_no: flatNo.trim(), p_name: profileName,
-          p_phone: String(data.user.user_metadata.phone ?? ""),
-          p_resident_type: String(data.user.user_metadata.resident_type ?? "owner"),
+        toast({
+          title: "Society Membership Needed",
+          description: "Choose a society to create or join first.",
         });
-        if (requestError) throw requestError;
-        toast({ title: "Signup submitted", description: "The Society Committee must verify and approve your residency." });
-        navigate("/pending-approval");
+        navigate("/get-started");
         return;
       }
+
       if (membership.status === "pending" || membership.status === "suspended") {
+        toast({
+          title: membership.status === "suspended" ? "Account Suspended" : "Awaiting Committee Approval",
+          description:
+            membership.status === "suspended"
+              ? "Your account has been suspended by the Society Committee."
+              : "First-login approval is required from your Society Committee.",
+        });
         navigate("/pending-approval");
         return;
       }
-      if (membership.flat_no.trim().toLowerCase() !== flatNo.trim().toLowerCase()) {
-        await supabase.auth.signOut();
-        throw new Error("The flat number does not match this approved account.");
-      }
-      if (membership.status !== "active") {
-        navigate("/pending-approval");
-        return;
-      }
-      const role = normalizeRole(membership.role);
-      const profileName = data.user.user_metadata.full_name || email.trim();
-      loginAsRole(role, email.trim(), profileName, membership.flat_no || flatNo.trim());
-      const colony = Array.isArray(membership.colonies) ? membership.colonies[0] : membership.colonies;
-      if (colony?.name) updateColonyConfig({ ...colonyConfig, colonyName: colony.name });
-      toast({ title: "Welcome back", description: `Signed in as ${ROLE_META[role].label}.` });
-      navigate(ROLE_META[role].defaultRoute);
-    } catch (error) {
-      toast({ title: isLogin ? "Sign in failed" : "Account setup failed", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+
+      toast({
+        title: `Welcome to ${membership.colonyName}`,
+        description: `Signed in as ${ROLE_META[membership.role].label}.`,
+      });
+      navigate(ROLE_META[membership.role].defaultRoute);
     } finally {
-      setBusy(false);
+      setIsLoading(false);
     }
   };
 
-  const resendVerification = async () => {
-    setBusy(true);
-    const { error } = await supabase.auth.resend({
-      type: "signup",
-      email: email.trim(),
-      options: { emailRedirectTo: `${emailRedirectTo}?verified=1` },
-    });
-    setBusy(false);
-    toast(error
-      ? { title: "Could not resend email", description: error.message, variant: "destructive" }
-      : { title: "Verification email resent", description: `Check ${email.trim()} for the confirmation link.` });
+  const handleSignUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!isSupabaseConfigured) {
+      loginAsRole(signupRole, signupEmail, signupName, signupFlatNo);
+      toast({ title: "Account Created (Local Mode)" });
+      navigate(ROLE_META[signupRole].defaultRoute);
+      return;
+    }
+
+    if (!selectedColonyId) {
+      toast({
+        title: "Select a Society",
+        description: "Pick a society to join, or click 'Create a Society' first.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (!signupName.trim()) {
+      toast({ title: "Name Required", description: "Enter your full name.", variant: "destructive" });
+      return;
+    }
+
+    if (signupRole === "resident" && !signupFlatNo.trim()) {
+      toast({ title: "Flat Number Required", description: "Residents must enter a flat number.", variant: "destructive" });
+      return;
+    }
+
+    if (signupPassword.length < 8) {
+      toast({
+        title: "Weak Password",
+        description: "Password must be at least 8 characters.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (signupPassword !== signupConfirmPassword) {
+      toast({
+        title: "Passwords Do Not Match",
+        description: "Confirm password must match your password.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const resolvedFlat =
+      signupFlatNo.trim().toUpperCase() ||
+      (signupRole === "treasurer"
+        ? "TREASURER"
+        : signupRole === "committee"
+        ? "COMMITTEE"
+        : "MAIN GATE");
+
+    setIsLoading(true);
+    try {
+      const { data, error } = await supabase.auth.signUp({
+        email: signupEmail.trim(),
+        password: signupPassword,
+        options: {
+          emailRedirectTo: `${window.location.origin}/login`,
+          data: {
+            full_name: signupName.trim(),
+            role: signupRole,
+            flat_no: resolvedFlat,
+            phone: signupPhone.trim(),
+            resident_type: residentType,
+          },
+        },
+      });
+
+      if (error) {
+        toast({ title: "Sign Up Failed", description: error.message, variant: "destructive" });
+        return;
+      }
+
+      if (data.session) {
+        await submitJoinSocietyRequest({
+          colonyId: selectedColonyId,
+          role: signupRole,
+          flatNo: resolvedFlat,
+          fullName: signupName.trim(),
+          phone: signupPhone.trim(),
+          residentType,
+        });
+        await refreshSupabaseSession();
+        toast({
+          title: "Request Submitted for First-Login Approval",
+          description: "Your Society Committee can approve you in the Admin Panel.",
+        });
+        navigate("/pending-approval");
+        return;
+      }
+
+      savePendingOnboardingAction({
+        kind: "join-society",
+        colonyId: selectedColonyId,
+        role: signupRole,
+        flatNo: resolvedFlat,
+        fullName: signupName.trim(),
+        phone: signupPhone.trim(),
+        residentType,
+      });
+
+      toast({
+        title: "Verify Your Email",
+        description: `We sent a verification email to ${signupEmail.trim()}. Confirm it, then sign in so the committee can approve your account.`,
+      });
+    } catch (err) {
+      toast({
+        title: "Registration Error",
+        description: err instanceof Error ? err.message : "Could not complete registration.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
-  const sendPasswordReset = async () => {
-    if (!email.trim()) {
-      toast({ title: "Enter your email", description: "Add your account email first, then request a reset link." });
-      return;
+  const handleResendConfirmation = async () => {
+    if (!unconfirmedEmail || !isSupabaseConfigured) return;
+    setIsLoading(true);
+    try {
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: unconfirmedEmail,
+        options: { emailRedirectTo: `${window.location.origin}/login` },
+      });
+      if (error) throw error;
+      toast({
+        title: "Confirmation Email Resent",
+        description: `Verification link sent to ${unconfirmedEmail}.`,
+      });
+    } catch (err) {
+      toast({
+        title: "Could Not Resend Email",
+        description: err instanceof Error ? err.message : "Try again in a moment.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
     }
-    setBusy(true);
-    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: `${emailRedirectTo}?recovery=1`,
-    });
-    setBusy(false);
-    if (error) {
-      toast({ title: "Could not send reset email", description: error.message, variant: "destructive" });
-      return;
-    }
-    setResetSent(true);
-    toast({ title: "Password reset email sent", description: `Check ${email.trim()} for the reset link.` });
   };
+
+  const handleSendPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetEmail.trim()) return;
+    setIsLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(resetEmail.trim(), {
+        redirectTo: `${window.location.origin}/login`,
+      });
+      if (error) throw error;
+      toast({
+        title: "Password Reset Email Sent",
+        description: `Check ${resetEmail.trim()} for your reset link.`,
+      });
+      setShowForgotPassword(false);
+    } catch (err) {
+      toast({
+        title: "Reset Failed",
+        description: err instanceof Error ? err.message : "Unable to send reset email.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCompletePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8 || newPassword !== confirmNewPassword) {
+      toast({
+        title: "Invalid Password",
+        description: "Passwords must match and be at least 8 characters.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+      toast({ title: "Password Updated", description: "You can now sign in with your new password." });
+      setIsRecoveryMode(false);
+      window.history.replaceState(null, "", "/login");
+    } catch (err) {
+      toast({
+        title: "Update Failed",
+        description: err instanceof Error ? err.message : "Could not update password.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  if (isRecoveryMode) {
+    return (
+      <div className="min-h-screen bg-gradient-subtle flex items-center justify-center p-4">
+        <Card className="w-full max-w-md shadow-elegant">
+          <CardHeader>
+            <CardTitle>Set New Password</CardTitle>
+            <CardDescription>Choose a strong password for your Colony Ledger account.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleCompletePasswordReset} className="space-y-4">
+              <div className="space-y-2">
+                <Label>New Password</Label>
+                <Input
+                  type="password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-2">
+                <Label>Confirm Password</Label>
+                <Input
+                  type="password"
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  required
+                />
+              </div>
+              <Button type="submit" className="w-full" disabled={isLoading}>
+                {isLoading ? "Updating..." : "Update Password"}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-primary/5 via-background to-premium-light/20 p-4">
-      <Card className="w-full max-w-md shadow-lg">
-        <CardHeader className="space-y-4 text-center">
-          <div className="mx-auto w-16 h-16 bg-primary rounded-2xl flex items-center justify-center shadow-lg">
-            <Building2 className="w-8 h-8 text-primary-foreground" />
-          </div>
-          <div>
-            <CardTitle className="text-3xl font-bold">{colonyConfig.colonyName}</CardTitle>
-            <CardDescription className="text-base mt-2">
-              {passwordRecovery ? "Choose a new password" : resetSent ? "Check your email" : awaitingVerification ? "Verify your email" : isLogin ? "Sign in to Colony Ledger" : "Create your colony account"}
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {awaitingVerification ? (
-            <div className="space-y-4 text-center">
-              <p className="text-sm text-muted-foreground">We sent a confirmation link to <strong>{email}</strong>. Open it to verify your email, then come back here to sign in.</p>
-              <Button type="button" variant="outline" className="w-full" onClick={resendVerification} disabled={busy}>Resend confirmation email</Button>
-              <button type="button" className="text-primary hover:underline text-sm" onClick={() => { setAwaitingVerification(false); setIsLogin(true); }}>Back to sign in</button>
+    <div className="min-h-screen bg-gradient-subtle flex items-center justify-center p-4">
+      <div className="w-full max-w-md space-y-6">
+        <div className="text-center space-y-2">
+          <div className="inline-flex items-center gap-2 mb-2">
+            <div className="w-10 h-10 rounded-xl bg-gradient-primary flex items-center justify-center">
+              <Building2 className="w-6 h-6 text-primary-foreground" />
             </div>
-          ) : resetSent ? (
-            <div className="space-y-4 text-center">
-              <p className="text-sm text-muted-foreground">If an account exists for <strong>{email}</strong>, Supabase has sent a password reset link.</p>
-              <button type="button" className="text-primary hover:underline text-sm" onClick={() => setResetSent(false)}>Back to sign in</button>
-            </div>
-          ) : (
-            <>
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {!isLogin && !passwordRecovery && <div className="space-y-2">
-                  <Label htmlFor="name" className="text-base">Full Name</Label>
-                  <Input id="name" autoComplete="name" placeholder="Enter your name" value={name} onChange={(e) => setName(e.target.value)} required className="h-11 text-base" />
-                </div>}
-                {!isLogin && !passwordRecovery && <div className="space-y-2">
-                  <Label htmlFor="signupFlatNo" className="text-base">Flat No</Label>
-                  <Input id="signupFlatNo" placeholder="e.g., A-101" value={flatNo} onChange={(e) => setFlatNo(e.target.value)} required className="h-11 text-base" />
-                </div>}
-                {!passwordRecovery && <div className="space-y-2">
-                  <Label htmlFor="email" className="text-base">Email</Label>
-                  <Input id="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} required className="h-11 text-base" />
-                </div>}
-                <div className="space-y-2">
-                  <Label htmlFor="password" className="text-base">{passwordRecovery ? "New password" : "Password"}</Label>
-                  <Input id="password" type="password" autoComplete={passwordRecovery ? "new-password" : isLogin ? "current-password" : "new-password"} placeholder="At least 8 characters" minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} required className="h-11 text-base" />
-                </div>
-                {(!isLogin || passwordRecovery) && <div className="space-y-2">
-                  <Label htmlFor="confirmPassword" className="text-base">Confirm password</Label>
-                  <Input id="confirmPassword" type="password" autoComplete="new-password" placeholder="Re-enter password" minLength={8} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required className="h-11 text-base" />
-                </div>}
-                {isLogin && !passwordRecovery && <div className="space-y-2">
-                  <Label htmlFor="flatNo" className="text-base">Flat No</Label>
-                  <Input id="flatNo" placeholder="e.g., A-101" value={flatNo} onChange={(e) => setFlatNo(e.target.value)} required className="h-11 text-base" />
-                </div>}
-                <Button type="submit" className="w-full h-11 text-base font-semibold" disabled={busy}>
-                  {busy ? "Please wait…" : passwordRecovery ? "Update password" : isLogin ? "Sign In" : "Create Account"}
-                </Button>
-              </form>
+            <span className="text-2xl font-bold text-foreground">Colony Ledger</span>
+          </div>
+          <p className="text-muted-foreground">Transparent Society & Colony Portal</p>
+        </div>
 
-              {isLogin && !passwordRecovery && <div className="text-center">
-                <button type="button" disabled={busy} onClick={sendPasswordReset} className="text-primary hover:underline text-sm">Forgot password?</button>
-              </div>}
-              <div className="text-center">
-                <button type="button" onClick={() => { if (passwordRecovery) { setPasswordRecovery(false); setIsLogin(true); } else { setIsLogin(!isLogin); } setConfirmPassword(""); }} className="text-primary hover:underline text-sm font-medium">
-                  {passwordRecovery ? "Back to sign in" : isLogin ? "Don't have an account? Sign up" : "Already have an account? Sign in"}
-                </button>
+        {authMode === "supabase" && authStatus === "active" && (
+          <Card className="border-primary/40 bg-primary/5 shadow-card">
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">Already Signed In</CardTitle>
+              <CardDescription>
+                {currentUser.name} • {ROLE_META[currentUser.role].label} • {colonyConfig.colonyName}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              <Button
+                className="flex-1"
+                onClick={() => navigate(ROLE_META[currentUser.role].defaultRoute)}
+              >
+                Continue to Workspace
+                <ArrowRight className="w-4 h-4 ml-2" />
+              </Button>
+              <Button variant="outline" onClick={() => void signOutAll()}>
+                <LogOut className="w-4 h-4 mr-2" />
+                Sign Out
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className="shadow-elegant">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <CardTitle>Welcome Back</CardTitle>
+                <CardDescription>
+                  Approved members sign in directly without re-approval
+                </CardDescription>
               </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => navigate("/get-started?mode=create")}
+              >
+                Create Society
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {showForgotPassword ? (
+              <form onSubmit={handleSendPasswordReset} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="reset-email">Account Email</Label>
+                  <Input
+                    id="reset-email"
+                    type="email"
+                    placeholder="you@example.com"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button type="submit" className="flex-1" disabled={isLoading}>
+                    {isLoading ? "Sending..." : "Send Reset Link"}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => setShowForgotPassword(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Tabs defaultValue="signin" className="w-full">
+                <TabsList className="grid w-full grid-cols-2 mb-6">
+                  <TabsTrigger value="signin">Sign In</TabsTrigger>
+                  <TabsTrigger value="signup">Register / Join</TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="signin">
+                  {unconfirmedEmail && (
+                    <Alert className="mb-4 border-primary/40 bg-primary/5">
+                      <MailCheck className="h-4 w-4 text-primary" />
+                      <AlertDescription className="space-y-2">
+                        <p className="text-xs">
+                          Please verify <strong>{unconfirmedEmail}</strong> from your inbox before signing in.
+                        </p>
+                        <Button size="sm" variant="outline" onClick={handleResendConfirmation} disabled={isLoading}>
+                          Resend Verification Email
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  <form onSubmit={handleSignIn} className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="signin-email">Email</Label>
+                      <Input
+                        id="signin-email"
+                        type="email"
+                        placeholder="member@society.org"
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        required={isSupabaseConfigured}
+                      />
+                    </div>
+
+                    {isSupabaseConfigured ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="signin-password">Password</Label>
+                          <button
+                            type="button"
+                            className="text-xs text-primary hover:underline"
+                            onClick={() => {
+                              setResetEmail(loginEmail);
+                              setShowForgotPassword(true);
+                            }}
+                          >
+                            Forgot password?
+                          </button>
+                        </div>
+                        <Input
+                          id="signin-password"
+                          type="password"
+                          placeholder="••••••••"
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          required
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div className="space-y-2">
+                          <Label>Local Role</Label>
+                          <Select value={localRole} onValueChange={(v) => setLocalRole(v as UserRole)}>
+                            <SelectTrigger>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="resident">Resident</SelectItem>
+                              <SelectItem value="committee">Society Committee</SelectItem>
+                              <SelectItem value="treasurer">Society Treasurer</SelectItem>
+                              <SelectItem value="guard">Security Guard</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="local-flat">Flat / Gate</Label>
+                          <Input
+                            id="local-flat"
+                            value={localFlatNo}
+                            onChange={(e) => setLocalFlatNo(e.target.value)}
+                          />
+                        </div>
+                      </>
+                    )}
+
+                    <Button type="submit" className="w-full" disabled={isLoading}>
+                      {isLoading ? "Signing In..." : "Sign In"}
+                    </Button>
+                  </form>
+                </TabsContent>
+
+                <TabsContent value="signup">
+                  <form onSubmit={handleSignUp} className="space-y-3">
+                    {isSupabaseConfigured && (
+                      <div className="space-y-2">
+                        <Label>Society *</Label>
+                        {colonies.length === 0 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            className="w-full"
+                            onClick={() => navigate("/get-started?mode=create")}
+                          >
+                            No societies found — Create Your Society First
+                          </Button>
+                        ) : (
+                          <Select value={selectedColonyId} onValueChange={setSelectedColonyId}>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Choose your society" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {colonies.map((col) => (
+                                <SelectItem key={col.id} value={col.id}>
+                                  {col.name}
+                                  {col.city ? ` — ${col.city}` : ""}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <Label>Role *</Label>
+                      <Select value={signupRole} onValueChange={(v) => setSignupRole(v as UserRole)}>
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {SIGNUP_ROLES.map((item) => (
+                            <SelectItem key={item.value} value={item.value}>
+                              {item.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-2">
+                        <Label htmlFor="signup-name">Full Name *</Label>
+                        <Input
+                          id="signup-name"
+                          placeholder="Full Name"
+                          value={signupName}
+                          onChange={(e) => setSignupName(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="signup-flat">
+                          {signupRole === "resident" ? "Flat No *" : "Office / Gate"}
+                        </Label>
+                        <Input
+                          id="signup-flat"
+                          placeholder={signupRole === "resident" ? "A-101" : "Optional"}
+                          value={signupFlatNo}
+                          onChange={(e) => setSignupFlatNo(e.target.value)}
+                          required={signupRole === "resident"}
+                        />
+                      </div>
+                    </div>
+
+                    {signupRole === "resident" && (
+                      <div className="space-y-2">
+                        <Label>Occupancy</Label>
+                        <Select value={residentType} onValueChange={(v) => setResidentType(v as "owner" | "tenant")}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="owner">Flat Owner</SelectItem>
+                            <SelectItem value="tenant">Tenant</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    )}
+
+                    <div className="space-y-2">
+                      <Label htmlFor="signup-phone">Phone (Optional)</Label>
+                      <Input
+                        id="signup-phone"
+                        placeholder="+91 98765 43210"
+                        value={signupPhone}
+                        onChange={(e) => setSignupPhone(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <Label htmlFor="signup-email">Email *</Label>
+                      <Input
+                        id="signup-email"
+                        type="email"
+                        placeholder="you@example.com"
+                        value={signupEmail}
+                        onChange={(e) => setSignupEmail(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-2">
+                        <Label htmlFor="signup-pass">Password *</Label>
+                        <Input
+                          id="signup-pass"
+                          type="password"
+                          minLength={8}
+                          placeholder="Min 8 chars"
+                          value={signupPassword}
+                          onChange={(e) => setSignupPassword(e.target.value)}
+                          required
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="signup-confirm">Confirm *</Label>
+                        <Input
+                          id="signup-confirm"
+                          type="password"
+                          minLength={8}
+                          placeholder="Repeat"
+                          value={signupConfirmPassword}
+                          onChange={(e) => setSignupConfirmPassword(e.target.value)}
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <Button type="submit" className="w-full" disabled={isLoading}>
+                      {isLoading ? "Submitting..." : "Create Account & Request Approval"}
+                    </Button>
+                  </form>
+                </TabsContent>
+              </Tabs>
+            )}
+          </CardContent>
+        </Card>
+
+        <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground">
+          <ShieldCheck className="w-4 h-4 text-primary" />
+          <span>Role-based first-login approval enforced via Supabase</span>
+        </div>
+      </div>
     </div>
   );
 };
