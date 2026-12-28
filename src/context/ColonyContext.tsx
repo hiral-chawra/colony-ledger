@@ -13,6 +13,7 @@ import {
 } from "@/lib/societyAuth";
 import { StorageBucket, StoredAttachment } from "@/lib/storage";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { toast } from "@/hooks/use-toast";
 
 export interface CurrentUser {
   name: string;
@@ -503,6 +504,7 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [supabaseMembers, setSupabaseMembers] = useState<ColonyDirectoryMember[]>([]);
   const [directoryLoading, setDirectoryLoading] = useState(false);
   const syncingRef = useRef<Promise<ColonyMemberRecord | null> | null>(null);
+  const onboardingErrorShownRef = useRef(false);
 
   useEffect(() => {
     if (authMode === "supabase" && !activeColonyId) return;
@@ -600,6 +602,7 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       } = await supabase.auth.getSession();
 
       if (!session?.user) {
+        onboardingErrorShownRef.current = false;
         setSupabaseUserId(null);
         setActiveColonyId(null);
         setActiveMemberStatus(null);
@@ -636,12 +639,20 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               });
             }
             clearPendingOnboardingAction();
+            onboardingErrorShownRef.current = false;
             membership = await loadMembershipForUser(user.id);
           } catch {
             // Leave pending action intact if transient failure, unless membership already created
             membership = await loadMembershipForUser(user.id);
             if (membership) {
               clearPendingOnboardingAction();
+            } else if (!onboardingErrorShownRef.current) {
+              onboardingErrorShownRef.current = true;
+              toast({
+                title: "Society setup could not be completed",
+                description: "Your pending details were kept. Please try again or contact the society administrator if this continues.",
+                variant: "destructive",
+              });
             }
           }
         }

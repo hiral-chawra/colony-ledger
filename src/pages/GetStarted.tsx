@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -101,6 +101,14 @@ const GetStarted = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [verificationNote, setVerificationNote] = useState<string | null>(null);
+  const verificationAlertRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!verificationNote) return;
+    const alert = verificationAlertRef.current;
+    alert?.focus({ preventScroll: true });
+    alert?.scrollIntoView({ block: "center" });
+  }, [verificationNote]);
 
   const loadColonies = async () => {
     setLoadingColonies(true);
@@ -558,7 +566,7 @@ const GetStarted = () => {
         </div>
 
         {verificationNote && (
-          <Alert className="border-primary/40 bg-primary/5">
+          <Alert ref={verificationAlertRef} tabIndex={-1} className="border-primary/40 bg-primary/5">
             <KeyRound className="h-4 w-4 text-primary" />
             <AlertTitle>Next Step Required</AlertTitle>
             <AlertDescription className="space-y-3 mt-1">
