@@ -258,7 +258,7 @@ const GetStarted = () => {
           phone: foundingPhone.trim(),
         });
         setVerificationNote(
-          "An account already exists for this email, so no new verification email was sent. Sign in; if it says your email is not confirmed, use Resend Verification Email.",
+          "This email is already registered with Colony Ledger. No new verification email was sent. Sign in to see your existing society or continue setup. If your email is unconfirmed, use Resend Verification Email.",
         );
         return;
       }
