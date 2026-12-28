@@ -226,6 +226,14 @@ const GetStarted = () => {
             role: "committee",
             flat_no: cleanFlat,
             phone: foundingPhone.trim(),
+            society_onboarding: {
+              kind: "create-society",
+              name: societyName.trim(),
+              city: city.trim(),
+              committeeContact: foundingName.trim(),
+              flatNo: cleanFlat,
+              phone: foundingPhone.trim(),
+            },
           },
         },
       });

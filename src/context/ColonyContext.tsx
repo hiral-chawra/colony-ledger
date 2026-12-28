@@ -6,6 +6,7 @@ import {
   ColonyDirectoryMember,
   ColonyMemberRecord,
   createSocietyInSupabase,
+  getPendingSocietyCreation,
   getPendingOnboardingAction,
   loadMembershipForUser,
   submitJoinSocietyRequest,
@@ -612,7 +613,8 @@ export const ColonyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       let membership = await loadMembershipForUser(user.id);
       if (!membership) {
-        const pendingAction = getPendingOnboardingAction();
+        const pendingAction =
+          getPendingSocietyCreation(user.user_metadata) ?? getPendingOnboardingAction();
         if (pendingAction) {
           try {
             if (pendingAction.kind === "create-society") {

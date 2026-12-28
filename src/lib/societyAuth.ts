@@ -54,8 +54,42 @@ export type PendingOnboardingAction =
       residentType: "owner" | "tenant";
     };
 
+export type PendingSocietyCreation = Extract<PendingOnboardingAction, { kind: "create-society" }>;
+
 export const SOCIETY_DRAFT_KEY = "society-setup-draft";
 const PENDING_ACTION_KEY = "colony-pending-onboarding-action";
+
+export function getPendingSocietyCreation(metadata: unknown): PendingSocietyCreation | null {
+  if (typeof metadata !== "object" || metadata === null || Array.isArray(metadata)) {
+    return null;
+  }
+
+  const societyOnboarding = (metadata as Record<string, unknown>).society_onboarding;
+  if (typeof societyOnboarding !== "object" || societyOnboarding === null || Array.isArray(societyOnboarding)) {
+    return null;
+  }
+
+  const action = societyOnboarding as Record<string, unknown>;
+  if (
+    action.kind !== "create-society" ||
+    typeof action.name !== "string" ||
+    typeof action.city !== "string" ||
+    typeof action.committeeContact !== "string" ||
+    typeof action.flatNo !== "string" ||
+    typeof action.phone !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    kind: "create-society",
+    name: action.name,
+    city: action.city,
+    committeeContact: action.committeeContact,
+    flatNo: action.flatNo,
+    phone: action.phone,
+  };
+}
 
 export function savePendingOnboardingAction(action: PendingOnboardingAction) {
   try {
