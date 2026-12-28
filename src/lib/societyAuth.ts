@@ -123,15 +123,72 @@ export async function createSocietyInSupabase(input: {
   flatNo?: string;
   phone?: string;
 }): Promise<{ colonyId: string; name: string; city: string; flatNo: string }> {
-  const { data, error } = await supabase.rpc("create_society_with_committee", {
+  const rpcParams = {
     p_name: input.name.trim(),
     p_city: input.city.trim(),
     p_committee_contact: input.committeeContact.trim(),
     p_flat_no: (input.flatNo ?? "").trim() || "OFFICE",
     p_phone: (input.phone ?? "").trim(),
-  });
+  };
+  const { data, error } = await supabase.rpc("create_society_with_committee", rpcParams);
 
   if (error) {
+    const isMissingRpc =
+      error.message.includes("Could not find the function") ||
+      error.message.includes("create_society_with_committee") ||
+      error.message.toLowerCase().includes("schema cache");
+
+    if (isMissingRpc) {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        throw new Error("Authentication required.");
+      }
+
+      const flatNo = rpcParams.p_flat_no;
+      const colonyInsert = await supabase
+        .from("colonies")
+        .insert({
+          name: rpcParams.p_name,
+          city: rpcParams.p_city,
+          committee_contact: rpcParams.p_committee_contact,
+          created_by: user.id,
+        })
+        .select("id")
+        .single();
+
+      if (colonyInsert.error) {
+        throw new Error(colonyInsert.error.message);
+      }
+
+      const colonyId = String(colonyInsert.data.id);
+      const memberInsert = await supabase
+        .from("colony_members")
+        .insert({
+          colony_id: colonyId,
+          user_id: user.id,
+          role: "committee",
+          flat_no: flatNo,
+          status: "active",
+        })
+        .select("id")
+        .single();
+
+      if (memberInsert.error) {
+        await supabase.from("colonies").delete().eq("id", colonyId);
+        throw new Error(memberInsert.error.message);
+      }
+
+      return {
+        colonyId,
+        name: rpcParams.p_name,
+        city: rpcParams.p_city,
+        flatNo,
+      };
+    }
+
     throw new Error(error.message);
   }
 
