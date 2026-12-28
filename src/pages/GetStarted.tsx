@@ -238,23 +238,23 @@ const GetStarted = () => {
         },
       });
 
-      if (error) {
-        if (error.message.toLowerCase().includes("already registered")) {
-          savePendingOnboardingAction({
-            kind: "create-society",
-            name: societyName.trim(),
-            city: city.trim(),
-            committeeContact: foundingName.trim(),
-            flatNo: cleanFlat,
-            phone: foundingPhone.trim(),
-          });
-          setVerificationNote(
-            "This email already has an account. Sign in on the Login page and your society will be created automatically.",
-          );
-          return;
-        }
-        throw error;
+      const accountAlreadyExists =
+        error?.message.toLowerCase().includes("already registered") || data.user?.identities?.length === 0;
+      if (accountAlreadyExists) {
+        savePendingOnboardingAction({
+          kind: "create-society",
+          name: societyName.trim(),
+          city: city.trim(),
+          committeeContact: foundingName.trim(),
+          flatNo: cleanFlat,
+          phone: foundingPhone.trim(),
+        });
+        setVerificationNote(
+          "An account already exists for this email, so no new verification email was sent. Sign in; if it says your email is not confirmed, use Resend Verification Email.",
+        );
+        return;
       }
+      if (error) throw error;
 
       if (data.session) {
         const created = await createSocietyInSupabase({
