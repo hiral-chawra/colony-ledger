@@ -31,6 +31,24 @@ npm install
 npm run dev
 ```
 
+## Installable app and offline behavior
+
+The production build includes a PWA manifest and service worker. It caches the
+app shell and same-origin static image files only. Supabase authentication,
+database requests, file storage, payments, and other live data operations still
+require an internet connection; private API responses and user data are not
+cached.
+
+On Render, add a static-site rewrite in the service's **Redirects/Rewrites**
+settings so React Router routes load directly:
+
+| Source | Destination | Action |
+| --- | --- | --- |
+| `/*` | `/index.html` | Rewrite |
+
+Render settings are not present in this repository, so this must be configured
+in the Render Dashboard for the deployed static site.
+
 ## Available Scripts
 
 - `npm run dev` — Start local Vite development server
